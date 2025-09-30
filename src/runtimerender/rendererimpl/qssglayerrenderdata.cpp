@@ -2023,8 +2023,10 @@ bool QSSGLayerRenderData::prepareItem2DsForRender(const QSSGRenderContextInterfa
                 i2d.renderer = nullptr;
             }
 
-            if (!i2d.renderer)
+            if (!i2d.renderer) {
                 i2d.renderer = sgRc->createRenderer(QSGRendererInterface::RenderMode3D);
+                QObject::connect(i2d.renderer, SIGNAL(sceneGraphChanged()), theItem2D->m_frontEndObject, SLOT(update()));
+            }
 
             if (i2d.renderer->rootNode() != theItem2D->m_rootNode) {
                 i2d.renderer->setRootNode(theItem2D->m_rootNode);
