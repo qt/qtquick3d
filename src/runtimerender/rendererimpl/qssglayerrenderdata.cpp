@@ -2992,7 +2992,7 @@ void QSSGLayerRenderData::prepareForRender()
     if (orderIndependentTransparencyEnabled) {
         // OIT blending mode must be SourceOver and have transparent objects
         if (transparentObjects.size() > 0 && !layerPrepResult.flags.hasCustomBlendMode()) {
-            if (layer.oitMethod == QSSGRenderLayer::OITMethod::WeightedBlended) {
+            if (layer.oitMethod != QSSGRenderLayer::OITMethod::None) {
                 if (rhiCtx->mainPassSampleCount() > 1)
                     layerPrepResult.flags.setRequiresDepthTextureMS(true);
                 else

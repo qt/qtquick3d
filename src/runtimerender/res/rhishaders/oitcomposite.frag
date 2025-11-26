@@ -46,8 +46,6 @@ vec4 doInverseBlendPacked(vec4 srcColor, uint fragment)
     return ret;
 }
 
-#if QSSG_OIT_METHOD == QSSG_OIT_WEIGHTED_BLENDED
-
 #if QSHADER_VIEW_COUNT >= 2
 #   ifdef QSSG_MULTISAMPLE
 #       define samplerType sampler2DMSArray
@@ -62,6 +60,8 @@ vec4 doInverseBlendPacked(vec4 srcColor, uint fragment)
 #   endif
 #endif
 
+#if QSSG_OIT_METHOD == QSSG_OIT_WEIGHTED_BLENDED
+
 layout(binding = 1) uniform samplerType accumTexture;
 layout(binding = 2) uniform samplerType revealageTexture;
 
@@ -69,7 +69,6 @@ void main()
 {
 #if QSHADER_HLSL || QSHADER_MSL
     vec2 uv = vec2(uv_coord.x, 1.0 - uv_coord.y);
-
 #else
     vec2 uv = uv_coord;
 #endif
@@ -111,7 +110,6 @@ layout(std140, binding = 0) uniform buf {
     uint qt_samples;
     uint pad;
     ivec2 qt_viewSize;
-    ivec2 qt_viewportOrigin;
 } ubuf;
 
 bool compareNodes(const uvec2 a, const uvec2 b)
@@ -135,6 +133,27 @@ layout(binding = 1, rgba32ui) uniform restrict coherent readonly uimage2D qt_img
 layout(binding = 2, r32ui) uniform restrict coherent readonly uimage2D qt_imgAux;
 #endif
 
+// Fragments that did not fit in the a-buffer were blended straight into this
+// texture by the oit pass instead of being stored for sorting.
+layout(binding = 3) uniform samplerType qt_oitOverflowTexture;
+
+vec4 qt_oitOverflowColor(in ivec2 coord)
+{
+#if QSHADER_VIEW_COUNT >= 2
+#   ifdef QSSG_MULTISAMPLE
+    return texelFetch(qt_oitOverflowTexture, ivec3(coord, v_viewIndex), gl_SampleID);
+#   else
+    return texelFetch(qt_oitOverflowTexture, ivec3(coord, v_viewIndex), 0);
+#   endif
+#else
+#   ifdef QSSG_MULTISAMPLE
+    return texelFetch(qt_oitOverflowTexture, coord, gl_SampleID);
+#   else
+    return texelFetch(qt_oitOverflowTexture, coord, 0);
+#   endif
+#endif
+}
+
 void main()
 {
     uvec2 array[QSSG_OIT_LAYERS];
@@ -142,10 +161,16 @@ void main()
     vec4 color = vec4(0);
     uint fragments = 0;  // The number of fragments for this sample.
 
-#if QSHADER_VIEW_COUNT >= 2
-    ivec2 coord = ivec2(gl_FragCoord.xy) - ubuf.qt_viewportOrigin + ivec2(0, v_viewIndex * ubuf.qt_viewSize.y);
+#if QSHADER_HLSL || QSHADER_MSL
+    vec2 uv = vec2(uv_coord.x, 1.0 - uv_coord.y);
 #else
-    ivec2 coord = ivec2(gl_FragCoord.xy) - ubuf.qt_viewportOrigin;
+    vec2 uv = uv_coord;
+#endif
+
+#if QSHADER_VIEW_COUNT >= 2
+    ivec2 coord = ivec2(ubuf.qt_viewSize.x * uv.x, ubuf.qt_viewSize.y * uv.y + v_viewIndex * ubuf.qt_viewSize.y);
+#else
+    ivec2 coord = ivec2(ubuf.qt_viewSize.x * uv.x, ubuf.qt_viewSize.y * uv.y);
 #endif
 #ifdef QSSG_MULTISAMPLE
     coord.x += gl_SampleID * ubuf.qt_viewSize.x;
@@ -200,7 +225,11 @@ void main()
     for (int i = int(fragments) - 1; i >= 0; i--)
         colorSum = doBlendPacked(colorSum, array[i].x);
 
-    fragOutput = colorSum;
+    // The overflow fragments were never sorted with the rest, so the best that
+    // can be done is to put them behind. Both sides are premultiplied here.
+    const vec4 overflow = qt_oitOverflowColor(ivec2(uv * ubuf.qt_viewSize));
+    fragOutput = vec4(colorSum.rgb + (1.0 - colorSum.a) * overflow.rgb,
+                      colorSum.a + (1.0 - colorSum.a) * overflow.a);
 }
 
 #endif // QSSG_OIT_LINKED_LIST

@@ -907,6 +907,7 @@ qt_internal_add_shaders(Quick3DRuntimeRender "res_shaders_composite_linkedlist"
     PRECOMPILE
     OPTIMIZED
     MULTIVIEW
+    PERTARGETCOMPILE
     GLSL "320es,430"
     PREFIX
         "/"
@@ -925,6 +926,7 @@ qt_internal_add_shaders(Quick3DRuntimeRender "res_shaders_composite_linkedlist_m
     PRECOMPILE
     OPTIMIZED
     MULTIVIEW
+    PERTARGETCOMPILE
     GLSL "320es,430"
     PREFIX
         "/"
@@ -944,6 +946,7 @@ qt_internal_add_shaders(Quick3DRuntimeRender "res_shaders_composite_linkedlist_b
     PRECOMPILE
     OPTIMIZED
     MULTIVIEW
+    PERTARGETCOMPILE
     GLSL "320es,430"
     PREFIX
         "/"
@@ -963,6 +966,7 @@ qt_internal_add_shaders(Quick3DRuntimeRender "res_shaders_composite_linkedlist_m
     PRECOMPILE
     OPTIMIZED
     MULTIVIEW
+    PERTARGETCOMPILE
     GLSL "320es,430"
     PREFIX
         "/"

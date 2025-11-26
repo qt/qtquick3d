@@ -458,7 +458,7 @@ class OITRenderPass : public QSSGRenderPass
 public:
     void renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data) final;
     void renderPass(QSSGRenderer &renderer) final;
-    Type passType() const final;
+    Type passType() const final { return Type::Standalone; }
     void resetForFrame() final;
     void setMethod(QSSGRenderLayer::OITMethod m) { method = m; }
     bool linkedListRequiresResize(QSize dim);
@@ -504,6 +504,7 @@ public:
     QSSGRhiGraphicsPipelineState ps;
     QSSGShaderFeatures shaderFeatures;
     QSSGRhiShaderPipelinePtr compositeShaderPipeline;
+    QRhiTexture *rhiOverflowTexture = nullptr;
     union {
         QSSGRhiRenderableTexture *rhiAccumTexture = nullptr;
         QSSGRhiRenderableTexture *rhiABufferImage;

@@ -292,6 +292,7 @@ struct QSSGOITRenderContext
 {
     QRhiTextureRenderTarget *oitRenderTarget = nullptr;
     QRhiRenderPassDescriptor *renderPassDescriptor = nullptr;
+    QRhiTexture *colorTexture = nullptr;
     QRhiTexture *copyTexture = nullptr;
     QRhiBuffer *aBuffer = nullptr;
     QRhiBuffer *auxBuffer = nullptr;
@@ -303,6 +304,7 @@ struct QSSGOITRenderContext
     {
         delete oitRenderTarget;
         delete renderPassDescriptor;
+        delete colorTexture;
         delete copyTexture;
         delete aBuffer;
         delete auxBuffer;
@@ -320,6 +322,7 @@ struct QSSGOITRenderContext
         }
         oitRenderTarget = nullptr;
         renderPassDescriptor = nullptr;
+        colorTexture = nullptr;
         copyTexture = nullptr;
         aBuffer = nullptr;
         auxBuffer = nullptr;
