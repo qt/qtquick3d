@@ -6,6 +6,7 @@
 #include <QtCore/QDebug>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QMutexLocker>
+#include <qpa/qplatformwindow.h>
 
 #include <QtTest/QSignalSpy>
 
@@ -206,7 +207,10 @@ QImage QQuick3DDataTest::grab(QQuickWindow *window)
         [](){ QFAIL("No QImage received from grabWindow"); }();
         return QImage();
     }
-    const QSize expectedSize = window->size() * dpr;
+    QPlatformWindow *handle = window->handle();
+    const QSize expectedSize = handle
+        ? handle->geometry().size() * handle->devicePixelRatio()
+        : window->size() * dpr;
     if (content.size() != expectedSize) {
         qDebug() << "grabbed image size" << content.size() << "expected size" << expectedSize;
         [](){ QFAIL("Unexpected QImage size from grabWindow"); }();
