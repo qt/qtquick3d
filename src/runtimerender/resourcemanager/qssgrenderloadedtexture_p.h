@@ -41,7 +41,8 @@ public:
     enum FileType { UnknownFile, ImageFile, TextureFile, HdrFile };
     static QSharedPointer<QIODevice> getStreamForFile(const QString &inPath,
                                                       bool inQuiet = false,
-                                                      QString *outPath = nullptr);
+                                                      QString *outPath = nullptr,
+                                                      bool text = false);
     static QSharedPointer<QIODevice> getStreamForTextureFile(const QString &inPath,
                                                              bool inQuiet = false,
                                                              QString *outPath = nullptr,

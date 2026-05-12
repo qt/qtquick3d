@@ -25,7 +25,7 @@
 QT_BEGIN_NAMESPACE
 
 
-QSharedPointer<QIODevice> QSSGInputUtil::getStreamForFile(const QString &inPath, bool inQuiet, QString *outPath)
+QSharedPointer<QIODevice> QSSGInputUtil::getStreamForFile(const QString &inPath, bool inQuiet, QString *outPath, bool text)
 {
     QFile *file = nullptr;
     QString tryPath = inPath;
@@ -45,7 +45,10 @@ QSharedPointer<QIODevice> QSSGInputUtil::getStreamForFile(const QString &inPath,
     if (found) {
         QString filePath = fi.canonicalFilePath();
         file = new QFile(filePath);
-        if (file->open(QIODevice::ReadOnly)) {
+        QIODevice::OpenMode mode = QIODevice::ReadOnly;
+        if (text)
+            mode |= QIODevice::Text;
+        if (file->open(mode)) {
             if (outPath)
                 *outPath = filePath;
         } else {
