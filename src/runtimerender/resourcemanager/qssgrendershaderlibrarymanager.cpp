@@ -112,21 +112,19 @@ QByteArray QSSGShaderLibraryManager::getIncludeContents(const QByteArray &inShad
         QSharedPointer<QIODevice> theStream;
         QTextStream stream(&fullPath);
         stream << defaultDir << QLatin1Char('/') << ver << QLatin1Char('/') << QString::fromLocal8Bit(inShaderPathKey);
-        theStream = QSSGInputUtil::getStreamForFile(fullPath, true);
+        theStream = QSSGInputUtil::getStreamForFile(fullPath, true, nullptr, true);
         if (theStream.isNull()) {
             fullPath.clear();
             QTextStream stream(&fullPath);
             stream << defaultDir << QLatin1Char('/') << QString::fromLocal8Bit(inShaderPathKey);
-            theStream = QSSGInputUtil::getStreamForFile(fullPath, false);
+            theStream = QSSGInputUtil::getStreamForFile(fullPath, false, nullptr, true);
         }
         if (!theStream.isNull()) {
-            char readBuf[1024];
-            qint64 amountRead = 0;
-            do {
-                amountRead = theStream->read(readBuf, 1024);
-                if (amountRead)
-                    theReadBuffer.append(readBuf, int(amountRead));
-            } while (amountRead);
+            theReadBuffer = theStream->readAll();
+            if (theReadBuffer.isEmpty()) {
+                qCWarning(WARNING, "Failed to read include file %s: %s",
+                          qPrintable(fullPath), qPrintable(theStream->errorString()));
+            }
         } else {
             qCCritical(INVALID_OPERATION, "Failed to find include file %s", qPrintable(QString::fromLocal8Bit(inShaderPathKey)));
             Q_ASSERT(false);
