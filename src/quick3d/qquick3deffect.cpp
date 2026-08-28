@@ -139,6 +139,16 @@ QT_BEGIN_NAMESPACE
     effects, as the rest (such as, UV transformations) is up to the custom
     shaders to implement as they see fit.
 
+    \li \l ShaderImage -> a GLSL image (such as \c image2D or
+    \c uimage3D), declared in the shader with the \c SHADER_IMAGE macro.
+    Unlike \l TextureInput or \l BufferInput, a \l ShaderImage is meant to
+    be read and/or written directly with \c imageLoad()/imageStore() rather
+    than sampled.
+
+    \li \l ShaderStorageBuffer -> a shader storage buffer, declared in
+    the shader with the \c STORAGE_BUFFER macro, exposing the referenced
+    \l ShaderStorageBuffer's content as a GLSL buffer block.
+
     \endlist
 
     \note When a uniform referenced in the shader code does not have a
@@ -363,7 +373,8 @@ QT_BEGIN_NAMESPACE
     pixels. Often the same as \c INPUT_SIZE, unless the pass outputs to an extra
     Buffer with a size multiplier on it.
 
-    \li \c FRAME - \c float - A frame counter, incremented after each frame in the View3D.
+    \li \c FRAME - \c float - A frame counter, incremented after each rendered
+    frame in the View3D.
 
     \li \c DEPTH_TEXTURE - \c sampler2D or \c sampler2DArray - A depth texture
     with the depth buffer contents with the opaque objects in the scene. Like
@@ -629,7 +640,55 @@ QT_BEGIN_NAMESPACE
     resource usage. Hence it is recommended to only add such #defines when the
     textures and matrices will really be used in the effect.
 
-    \sa Shader, Pass, Buffer, BufferInput, {Qt Quick 3D - Custom Effect Example}
+    \section1 Reading and writing images and buffers
+
+    In addition to sampling textures via \l TextureInput and \l BufferInput,
+    an Effect's shaders can read and/or write a \l ShaderImage or a
+    \l ShaderStorageBuffer directly, using the same \c SHADER_IMAGE/
+    \c STORAGE_BUFFER mechanism available to a \l ComputePass:
+
+    \qml
+    Effect {
+        property ShaderImage myImage: sharedImage
+        property ShaderStorageBuffer myBuffer: sharedBuffer
+        passes: Pass {
+            shaders: Shader { stage: Shader.Fragment; shader: "effect.frag" }
+        }
+    }
+    \endqml
+
+    \badcode
+    SHADER_IMAGE("rgba8", myImage, image2D, "readonly");
+    STORAGE_BUFFER(myBuffer, "readonly") {
+        vec4 values[];
+    }
+
+    void MAIN()
+    {
+        FRAGCOLOR = imageLoad(myImage, ivec2(0, 0)) * values[0];
+    }
+    \endcode
+
+    A writable \c SHADER_IMAGE (an empty, \c writeonly, or otherwise
+    non-readonly memory qualifier string) is bound the same way as for a
+    \l ComputePass, so an effect's fragment shader can also write to a
+    \l ShaderImage, for example to accumulate data that a later pass in the
+    same \l passes chain (or another Effect further down the chain) reads
+    back. The same applies to a writable \c STORAGE_BUFFER. Each \l Pass is
+    a separate, sequential render pass, and QRhi inserts the necessary
+    barriers before every render (and compute) pass, so a later pass
+    reading such an image or buffer is guaranteed to see the complete
+    result of an earlier pass's writes across the whole framebuffer.
+
+    \note Writing to a \c SHADER_IMAGE or a \c STORAGE_BUFFER from an
+    effect's shaders requires the graphics API to support storage access in
+    the graphics pipeline stages, which is not universally available.
+    Direct3D 11 only allows it in fragment shaders, and OpenGL ES 3.1
+    implementations are not required to support it in vertex or fragment
+    shaders at all. For portable code, do the writing in a \l ComputePass
+    and declare the resources \c readonly in the effect.
+
+    \sa Shader, Pass, Buffer, BufferInput, ComputePass, {Qt Quick 3D - Custom Effect Example}
 */
 
 /*!

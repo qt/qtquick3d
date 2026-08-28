@@ -51,10 +51,11 @@ Q_LOGGING_CATEGORY(lcQuick3DRenderPass, "qt.quick3d.renderpass")
     nested passes render \e before their parent, so a pass that produces a
     texture consumed by another pass is declared as a child of its
     consumer, and results merge towards the top of the pass hierarchy.
-    Only RenderPass ancestors count towards the nesting depth; other
-    ancestors, such as \l Node items used for grouping, do not affect the
-    order. The relative render order of passes at the same nesting depth
-    is not defined; use nesting to express an ordering requirement.
+    Only RenderPass and \l ComputePass ancestors count towards the nesting
+    depth; other ancestors, such as \l Node items used for grouping, do not
+    affect the order. The relative render order of passes at the same
+    nesting depth is not defined; use nesting to express an ordering
+    requirement.
 
     Nesting affects ordering only; a nested pass still renders into its
     own render target. To render into the parent pass's render target,
@@ -101,7 +102,15 @@ Q_LOGGING_CATEGORY(lcQuick3DRenderPass, "qt.quick3d.renderpass")
     properties declared on a RenderPass subtype will be available as
     uniforms in the shader.
 
-    \sa SubRenderPass, RenderOutputProvider, RenderablesFilter
+    Properties of type \l ShaderImage are exposed to the
+    augment shader as a GLSL image, and properties of type \l ShaderStorageBuffer
+    as a shader storage buffer, declared there with the \c SHADER_IMAGE and
+    \c STORAGE_BUFFER macros. Those declarations go outside \c{MAIN_FRAGMENT_AUGMENT()},
+    since only the code around that function is emitted at file scope. See
+    \l{Augment Shaders for Multiple Render Targets} for the details.
+
+    \sa SubRenderPass, RenderOutputProvider, RenderablesFilter, ShaderImage,
+        ShaderStorageBuffer
 */
 
 QQuick3DRenderPass::QQuick3DRenderPass(QQuick3DObject *parent)

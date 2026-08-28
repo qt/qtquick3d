@@ -23,11 +23,13 @@ User render passes enable advanced rendering techniques such as:
 \li Screen-space effects (ambient occlusion, reflections, etc.)
 \li Custom shadow mapping techniques
 \li Debug visualization passes
+\li Compute-based data preparation, such as procedural texture generation or light clustering
+\li GPU-driven data processing using storage buffers and images
 \endlist
 
 \section1 Levels of Customization
 
-Qt Quick 3D offers three complementary levels of rendering customization, each suited
+Qt Quick 3D offers four complementary levels of rendering customization, each suited
 to different use cases:
 
 \table
@@ -47,13 +49,20 @@ to different use cases:
 \li \l RenderPass (User Render Passes)
 \li Complete pipeline control
 \li Deferred rendering, multiple passes, custom render targets
+\row
+\li \l ComputePass
+\li Data preparation
+\li Runs a compute shader before the main render to prepare data, such as light clusters,
+    procedural textures, or volumetric lighting, for the other three levels to consume
 \endtable
 
-User render passes (\l RenderPass) provide the most control, allowing you to either
-supplement or completely replace the default rendering pipeline. This complements
-\l CustomMaterial and \l Effect: \l CustomMaterial customizes how individual objects
-are rendered, while user render passes control the overall rendering strategy and
-architecture.
+User render passes (\l RenderPass) provide the most control over what gets rendered and how,
+allowing you to either supplement or completely replace the default rendering pipeline. This
+complements \l CustomMaterial and \l Effect: \l CustomMaterial customizes how individual objects
+are rendered, while user render passes control the overall rendering strategy and architecture.
+\l ComputePass is complementary again: rather than rendering or post-processing, it runs a GLSL
+compute shader to produce data -- typically into a \l ShaderImage or a \l ShaderStorageBuffer -- for
+any of the other three to read afterwards. See \l{Compute Passes} below.
 
 \section1 Using User Render Passes
 
@@ -131,12 +140,13 @@ with a set of commands that control what gets rendered and how. Each pass can:
 The pass hierarchy determines the render order: nested passes render \e before
 their parent, so a pass that produces a texture consumed by another pass is
 declared as a child of its consumer, and results merge towards the top of the
-hierarchy. A pass's nesting depth is the number of RenderPass ancestors it
-has; other ancestors, such as \l Node items used for grouping, are transparent
-and do not affect the order. A deeper-nested pass renders before all passes at
-shallower depths, so its output is available to every consumer that frame, not
-only its parent. The relative render order of passes at the same nesting
-depth is not defined; use nesting to express an ordering requirement.
+hierarchy. A pass's nesting depth is the number of RenderPass and ComputePass
+ancestors it has; other ancestors, such as \l Node items used for grouping,
+are transparent and do not affect the order. A deeper-nested pass renders
+before all passes at shallower depths, so its output is available to every
+consumer that frame, not only its parent. The relative render order of passes
+at the same nesting depth is not defined; use nesting to express an ordering
+requirement.
 
 All user passes, \l RenderPass and \l ComputePass alike, run after the scene's
 internal preparation passes (depth, normal, and ambient occlusion textures,
@@ -377,6 +387,80 @@ AddDefine {
     value: 1
 }
 \endqml
+
+\section1 Compute Passes
+
+Alongside \l RenderPass, Qt Quick 3D also supports \l ComputePass: a way to run a GLSL compute
+shader as part of the scene's rendering pipeline. Unlike a \l RenderPass, a ComputePass does not
+render any geometry -- it is used to prepare or process data, typically into a \l ShaderImage
+(an explicitly-sized, formatted GPU image) or a \l ShaderStorageBuffer (a GPU storage buffer), that
+a \l RenderPass, a \l CustomMaterial, an \l Effect, or another ComputePass reads afterwards.
+
+A ComputePass always runs before the scene's main opaque and transparent rendering, regardless
+of where it is declared relative to \l RenderPass objects in the same View3D. The order among
+the passes themselves follows the nesting rules in \l{Pass Ordering}: a pass nested inside
+another runs before it, so a ComputePass that produces data for a pass, or for another
+ComputePass, is declared inside that consumer. This makes it naturally suited to preparing data
+that the rest of the frame consumes -- for example, building a light-cluster lookup table,
+generating a procedural texture, or computing per-voxel volumetric lighting data -- rather
+than to producing the final displayed image itself.
+
+\qml
+View3D {
+    ShaderImage {
+        id: proceduralImage
+        width: 256
+        height: 256
+    }
+
+    ComputePass {
+        computeShader: "generate.comp"
+        property ShaderImage targetImage: proceduralImage
+        commands: [
+            Dispatch {
+                groupCountX: Math.ceil(proceduralImage.width / 8)
+                groupCountY: Math.ceil(proceduralImage.height / 8)
+            }
+        ]
+    }
+
+    // Consume proceduralImage from a CustomMaterial, an Effect, a RenderPass's
+    // OverrideMaterial, or another ComputePass, via a ShaderImage property.
+}
+\endqml
+
+Like \l RenderPass, \l CustomMaterial, and \l Effect, a ComputePass exposes any custom
+QML property as a shader uniform automatically. Properties of type \l ShaderImage are
+exposed to the shader as a GLSL image, declared with the \c SHADER_IMAGE macro, and
+properties of type \l ShaderStorageBuffer as a shader storage buffer, declared with
+the \c STORAGE_BUFFER macro.
+
+A compute shader can also reference the same kind of built-in camera, screen/depth texture, and
+frame-counter identifiers as \l RenderPass, \l CustomMaterial, and \l Effect shaders, such as
+\c VIEW_MATRIX, \c CAMERA_POSITION, \c SCREEN_TEXTURE, \c DEPTH_TEXTURE, and \c FRAME.
+Lights and multiview rendering, however, are handled differently:
+
+\list
+\li \b{Lights}: a shaded \l CustomMaterial receives light data through per-light callback
+    functions such as \c DIRECTIONAL_LIGHT(), invoked once per active light, and an \l Effect has
+    no lighting model at all. Since there is no single "current fragment" being shaded for
+    the engine to invoke a callback for, a ComputePass instead exposes light data through
+    per-light-type counts and index-taking accessor functions. The compute shader loops over the
+    lights itself. The light counts are \c DIRECTIONAL_LIGHT_COUNT, \c POINT_LIGHT_COUNT,
+    and \c SPOT_LIGHT_COUNT. The accessor functions include \c{DIRECTIONAL_LIGHT_DIFFUSE(index)},
+    \c{POINT_LIGHT_DIFFUSE(index)}, and \c{SPOT_LIGHT_DIFFUSE(index)}.
+\li \b{Multiview rendering}: unlike a \l CustomMaterial's or an \l Effect's fragment shader, a
+    compute shader has no built-in \c VIEW_INDEX. Elsewhere, \c VIEW_INDEX is derived from the
+    vertex stage's \c gl_ViewIndex, which has no compute equivalent. A ComputePass is dispatched
+    exactly once regardless of the view count, \e{not} once per eye. A compute shader that needs
+    genuinely per-eye results under multiview must derive its own notion of "which eye" itself.
+\endlist
+
+See \l ComputePass for the complete list of built-in uniforms and textures a compute shader can
+reference, and \l ShaderImage and \l ShaderStorageBuffer for the two resource types it typically
+produces.
+
+\sa ComputePass, ShaderImage, ShaderStorageBuffer, Dispatch
 
 \section1 Simple Example: Single Pass Rendering
 
@@ -1071,6 +1155,59 @@ void MAIN_FRAGMENT_AUGMENT()
 \endcode
 
 Qt Quick 3D supports up to 4 simultaneous color attachments (GBUFFER0 through GBUFFER3).
+
+\section2 Exposing GPU Resources to the Augment Shader
+
+As with \l Effect and \l CustomMaterial, every property declared on the
+\l RenderPass is exposed to the augment shader as a uniform. Properties
+of type \l ShaderImage are exposed to
+the shader as a GLSL image, declared with the \c SHADER_IMAGE macro, and
+properties of type \l ShaderStorageBuffer as a shader storage buffer,
+declared with the \c STORAGE_BUFFER macro. The name passed to the macro has
+to match the name of the property.
+
+Unlike the built-in macros listed above, these declarations belong \e outside
+\c{MAIN_FRAGMENT_AUGMENT()}. Everything around that function is emitted at file
+scope, which is where a GLSL declaration has to be, whereas the function's body
+is injected into the material's generated \c{main()}.
+
+\badcode
+// tint_augment.glsl -- declarations at file scope, next to any helper functions
+STORAGE_BUFFER(tintBuffer, "readonly") {
+    vec4 tints[];
+}
+
+SHADER_IMAGE("rgba8", maskImage, image2D, "readonly");
+
+void MAIN_FRAGMENT_AUGMENT()
+{
+    vec4 mask = imageLoad(maskImage, ivec2(gl_FragCoord.xy));
+    GBUFFER0 = BASE_COLOR * tints[0] * mask;
+}
+\endcode
+
+\qml
+RenderPass {
+    materialMode: RenderPass.AugmentMaterial
+    augmentShader: "tint_augment.glsl"
+
+    property ShaderImage maskImage: sharedImage
+    property ShaderStorageBuffer tintBuffer: sharedBuffer
+
+    commands: [
+        ColorAttachment { target: gbuffer0; name: "GBUFFER0" },
+        DepthStencilAttachment { }
+    ]
+}
+\endqml
+
+A resource can be written to as well, by declaring it without the \c readonly
+qualifier, but keep in mind that the augment shader runs once per fragment of
+every renderable the pass covers. Producing data is usually better placed in a
+\l ComputePass, leaving the augment shader to read the result.
+
+See \l ShaderImage and \l ShaderStorageBuffer for the resource types themselves
+and for the constraints the macro arguments have to satisfy.
 
 \section2 Complete Augment Shader Example
 
@@ -2182,6 +2319,22 @@ The following table provides a complete reference of all types related to user r
 \li Display helper
 \li \l SimpleQuadRenderer
 \li Renders final output to View3D
+\row
+\li Compute pass definition
+\li \l ComputePass
+\li Runs a GLSL compute shader before the main render
+\row
+\li Compute dispatch size
+\li \l Dispatch
+\li Specifies the work group count for a ComputePass
+\row
+\li GPU image resource
+\li \l ShaderImage
+\li A sized, formatted image a compute shader (or a material/effect) can read and/or write
+\row
+\li GPU storage buffer resource
+\li \l ShaderStorageBuffer
+\li A GPU buffer a compute shader (or a material/effect) can read and/or write
 \endtable
 
 \section2 Related Types

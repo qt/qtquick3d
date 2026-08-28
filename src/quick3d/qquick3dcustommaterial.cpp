@@ -210,7 +210,60 @@ QT_BEGIN_NAMESPACE
     custom materials, as the rest (such as, UV transformations) is up to the
     custom shaders to implement as they see fit.
 
+    \li \l ShaderImage -> a GLSL image (such as \c image2D or
+    \c uimage3D), declared in the shader with the \c SHADER_IMAGE macro.
+    Unlike \l TextureInput, a \l ShaderImage is meant to be read and/or
+    written directly with \c imageLoad()/imageStore() rather than sampled.
+
+    \li \l ShaderStorageBuffer -> a shader storage buffer, declared in
+    the shader with the \c STORAGE_BUFFER macro, exposing the referenced
+    \l ShaderStorageBuffer's content as a GLSL buffer block.
+
     \endlist
+
+    \section1 Reading and writing images and buffers
+
+    In addition to sampling textures via \l TextureInput, a CustomMaterial's
+    shaders can read and/or write a \l ShaderImage or a \l ShaderStorageBuffer
+    directly, using the same \c{SHADER_IMAGE}/\c{STORAGE_BUFFER} mechanism
+    available to a \l ComputePass:
+
+    \qml
+    CustomMaterial {
+        property ShaderImage myImage: sharedImage
+        property ShaderStorageBuffer myBuffer: sharedBuffer
+        fragmentShader: "material.frag"
+    }
+    \endqml
+
+    \badcode
+    SHADER_IMAGE("rgba8", myImage, image2D, "readonly");
+    STORAGE_BUFFER(myBuffer, "readonly") {
+        vec4 values[];
+    }
+
+    void MAIN()
+    {
+        BASE_COLOR = imageLoad(myImage, ivec2(0, 0)) * values[0];
+    }
+    \endcode
+
+    A writable \c SHADER_IMAGE (an empty, \c writeonly, or otherwise
+    non-readonly memory qualifier string) is bound the same way as for a
+    \l ComputePass, so a material's fragment shader can also write to a
+    \l ShaderImage, for example to accumulate per-fragment data for a later
+    pass to consume. The same applies to a writable \c STORAGE_BUFFER.
+    Unlike a ComputePass, which runs a fixed number of invocations known
+    ahead of time, how many times a material's shaders run per frame
+    depends on how much geometry is actually rasterized.
+
+    \note Writing to a \c SHADER_IMAGE or a \c STORAGE_BUFFER from a
+    material's shaders requires the graphics API to support storage access
+    in the graphics pipeline stages, which is not universally available.
+    Direct3D 11 only allows it in fragment shaders, and OpenGL ES 3.1
+    implementations are not required to support it in vertex or fragment
+    shaders at all. For portable code, do the writing in a \l ComputePass
+    and declare the resources \c readonly in the material.
 
     \note When a uniform referenced in the shader code does not have a
     corresponding property, it will cause a shader compilation error when

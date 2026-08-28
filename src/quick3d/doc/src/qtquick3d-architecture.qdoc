@@ -38,6 +38,7 @@ existing 3D assets.
     \list
         \li QQuick3DGeometry - Subclass to create procedural mesh data
         \li QQuick3DTextureData - Subclass to create procedural texture data
+        \li QQuick3DShaderStorageBufferData - Subclass to create shader storage buffer data
         \li QQuick3D::idealSurfaceFormat - used to get the ideal surface format
     \endlist
     \li \c QtQuick3DAssetImport - An internal and private library to aid in
