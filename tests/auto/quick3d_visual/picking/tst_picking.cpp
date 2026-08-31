@@ -124,6 +124,7 @@ class tst_Picking : public QQuick3DDataTest
     Q_OBJECT
 private Q_SLOTS:
     void initTestCase() override;
+    void cleanup();
     void test_view_picking();
     void test_view_picking_data();
     void test_view_picking_item_transition();
@@ -142,8 +143,15 @@ private Q_SLOTS:
     void test_picking_cull_mode();
 
 private:
+    bool initViewPicking();
     QQuickItem *find2DChildIn3DNode(QQuickView *view, const QString &objectName, const QString &itemName);
 
+    QScopedPointer<QQuickView> m_view;
+    QQuick3DViewport *view3d = nullptr;
+    QQuick3DModel *model1 = nullptr;
+    QQuick3DModel *model2 = nullptr;
+    QQuick3DModel *instancedModel = nullptr;
+    QQuickItem *item2d = nullptr;
 };
 
 void tst_Picking::initTestCase()
@@ -151,6 +159,34 @@ void tst_Picking::initTestCase()
     QQuick3DDataTest::initTestCase();
     if (!initialized())
         return;
+}
+
+void tst_Picking::cleanup()
+{
+    m_view.reset();
+    view3d = nullptr;
+    model1 = nullptr;
+    model2 = nullptr;
+    instancedModel = nullptr;
+    item2d = nullptr;
+}
+
+bool tst_Picking::initViewPicking()
+{
+    m_view.reset(createView(QLatin1String("picking.qml"), QSize(400, 400)));
+    if (!m_view || !QTest::qWaitForWindowExposed(m_view.data()))
+        return false;
+
+    view3d = m_view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
+    if (!view3d)
+        return false;
+
+    model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
+    model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
+    instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
+    item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(m_view.data(), "item2dNode", "item2d"));
+
+    return model1 && model2 && instancedModel && item2d;
 }
 
 QQuickItem *tst_Picking::find2DChildIn3DNode(QQuickView *view, const QString &objectName, const QString &itemName)
@@ -336,22 +372,9 @@ void tst_Picking::test_view_picking_data()
 
 void tst_Picking::test_view_picking()
 {
-    QScopedPointer<QQuickView> view(createView(QLatin1String("picking.qml"), QSize(400, 400)));
-    QVERIFY(view);
-    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY(initViewPicking());
 
-    QQuick3DViewport *view3d = view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
-    QVERIFY(view3d);
-    QQuick3DModel *model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
-    QVERIFY(model1);
-    QQuick3DModel *model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
-    QVERIFY(model2);
-    QQuick3DModel *instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
-    QVERIFY(instancedModel);
-    QQuickItem *item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(view.data(), "item2dNode", "item2d"));
-    QVERIFY(item2d);
-
-    const qreal dpr = view->devicePixelRatio();
+    const qreal dpr = m_view->devicePixelRatio();
     if (dpr != 1.0) {
         QSKIP("Test uses window positions to get exact values and those assume DPR of 1.0");
     }
@@ -448,29 +471,16 @@ void tst_Picking::test_view_picking()
 
 void tst_Picking::test_view_picking_item_transition()
 {
-    QScopedPointer<QQuickView> view(createView(QLatin1String("picking.qml"), QSize(400, 400)));
-    QVERIFY(view);
-    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY(initViewPicking());
 
-    QQuick3DViewport *view3d = view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
-    QVERIFY(view3d);
-    QQuick3DModel *model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
-    QVERIFY(model1);
-    QQuick3DModel *model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
-    QVERIFY(model2);
-    QQuick3DModel *instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
-    QVERIFY(instancedModel);
-    QQuickItem *item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(view.data(), "item2dNode", "item2d"));
-    QVERIFY(item2d);
-
-    const qreal dpr = view->devicePixelRatio();
+    const qreal dpr = m_view->devicePixelRatio();
     if (dpr != 1.0) {
         QSKIP("Test uses window positions to get exact values and those assume DPR of 1.0");
     }
 
     // Enable the 2D item
     item2d->setEnabled(true);
-    QVERIFY(waitForFrames(view.data(), 1));
+    QVERIFY(waitForFrames(m_view.data(), 1));
     // Then picking on top of model1 should not pick it anymore
     auto result = view3d->pick(200, 200);
     QCOMPARE(result.hitType(), QQuick3DPickResultEnums::HitType::Item);
@@ -485,7 +495,7 @@ void tst_Picking::test_view_picking_item_transition()
     QCOMPARE(result.objectHit(), nullptr);
     // Hide the 2D item
     item2d->setVisible(false);
-    QVERIFY(waitForFrames(view.data(), 1));
+    QVERIFY(waitForFrames(m_view.data(), 1));
     // Then picking on top of model1 should pick it again
     result = view3d->pick(200, 200);
     QCOMPARE(result.hitType(), QQuick3DPickResultEnums::HitType::Model);
@@ -570,22 +580,9 @@ void tst_Picking::test_view_picking_pickAll_data()
 
 void tst_Picking::test_view_picking_pickAll()
 {
-    QScopedPointer<QQuickView> view(createView(QLatin1String("picking.qml"), QSize(400, 400)));
-    QVERIFY(view);
-    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY(initViewPicking());
 
-    QQuick3DViewport *view3d = view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
-    QVERIFY(view3d);
-    QQuick3DModel *model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
-    QVERIFY(model1);
-    QQuick3DModel *model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
-    QVERIFY(model2);
-    QQuick3DModel *instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
-    QVERIFY(instancedModel);
-    QQuickItem *item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(view.data(), "item2dNode", "item2d"));
-    QVERIFY(item2d);
-
-    const qreal dpr = view->devicePixelRatio();
+    const qreal dpr = m_view->devicePixelRatio();
     if (dpr != 1.0) {
         QSKIP("Test uses window positions to get exact values and those assume DPR of 1.0");
     }
@@ -603,7 +600,7 @@ void tst_Picking::test_view_picking_pickAll()
 
     item2d->setVisible(itemVisible);
     item2d->setEnabled(true);
-    QVERIFY(waitForFrames(view.data(), 1));
+    QVERIFY(waitForFrames(m_view.data(), 1));
 
     auto resultList = view3d->pickAll(x, y);
 
@@ -627,24 +624,11 @@ void tst_Picking::test_view_picking_pickAll()
 
 void tst_Picking::test_ray_picking()
 {
-    QScopedPointer<QQuickView> view(createView(QLatin1String("picking.qml"), QSize(400, 400)));
-    QVERIFY(view);
-    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
-
-    QQuick3DViewport *view3d = view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
-    QVERIFY(view3d);
-    QQuick3DModel *model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
-    QVERIFY(model1);
-    QQuick3DModel *model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
-    QVERIFY(model2);
-    QQuick3DModel *instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
-    QVERIFY(instancedModel);
-    QQuickItem *item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(view.data(), "item2dNode", "item2d"));
-    QVERIFY(item2d);
+    QVERIFY(initViewPicking());
 
     item2d->setEnabled(true);
     item2d->setVisible(true);
-    QVERIFY(waitForFrames(view.data(), 1));
+    QVERIFY(waitForFrames(m_view.data(), 1));
 
     // Ray based picking one result
 
@@ -1326,24 +1310,11 @@ void tst_Picking::test_triangleIntersect()
 
 void tst_Picking::test_closest_point_picking()
 {
-    QScopedPointer<QQuickView> view(createView(QLatin1String("picking.qml"), QSize(400, 400)));
-    QVERIFY(view);
-    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
-
-    QQuick3DViewport *view3d = view->findChild<QQuick3DViewport *>(QStringLiteral("view"));
-    QVERIFY(view3d);
-    QQuick3DModel *model1 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model1"));
-    QVERIFY(model1);
-    QQuick3DModel *model2 = view3d->findChild<QQuick3DModel *>(QStringLiteral("model2"));
-    QVERIFY(model2);
-    QQuick3DModel *instancedModel = view3d->findChild<QQuick3DModel *>(QStringLiteral("instancedModel"));
-    QVERIFY(instancedModel);
-    QQuickItem *item2d = qmlobject_cast<QQuickItem *>(find2DChildIn3DNode(view.data(), "item2dNode", "item2d"));
-    QVERIFY(item2d);
+    QVERIFY(initViewPicking());
 
     item2d->setEnabled(true);
     item2d->setVisible(true);
-    QVERIFY(waitForFrames(view.data(), 1));
+    QVERIFY(waitForFrames(m_view.data(), 1));
 
     // model1 is a unit cube at (0,0,0), so it has a surface point at (0, 0, 50)
 
