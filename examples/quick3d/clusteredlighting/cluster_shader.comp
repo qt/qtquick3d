@@ -1,0 +1,71 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR BSD-3-Clause
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+struct Cluster
+{
+    vec4 minPoint;
+    vec4 maxPoint;
+};
+
+STORAGE_BUFFER(clusterBuffer, "writeonly") {
+    Cluster clusters[];
+}
+
+uint clusterIndex(uvec3 id)
+{
+    return id.x + id.y * uint(gridDimensions.x) + id.z * uint(gridDimensions.x) * uint(gridDimensions.y);
+}
+
+vec3 screenToView(vec2 screenCoord)
+{
+    // normalize screenCoord to [-1, 1]. screenCoord.y grows upwards on the
+    // screen, NDC_Y_UP flips it where the projection's Y points down (Vulkan).
+    vec4 ndc = vec4(screenCoord / screenDimensions * 2.0 - 1.0, NEAR_CLIP_VALUE, 1.0);
+    ndc.y *= NDC_Y_UP;
+
+    vec4 viewCoord = INVERSE_PROJECTION_MATRIX * ndc;
+    viewCoord /= viewCoord.w;
+    return viewCoord.xyz;
+}
+
+vec3 lineIntersectionWithZPlane(vec3 startPoint, vec3 endPoint, float zDistance)
+{
+    vec3 direction = endPoint - startPoint;
+    vec3 normal = vec3(0.0, 0.0, -1.0); // plane normal
+
+    // skip check if the line is parallel to the plane.
+
+    float t = (zDistance - dot(normal, startPoint)) / dot(normal, direction);
+    return startPoint + t * direction; // the parametric form of the line equation
+}
+
+void main() {
+    uvec3 id = gl_GlobalInvocationID;
+    uint index = clusterIndex(id);
+
+    vec2 tileSize = screenDimensions / gridDimensions.xy;
+
+    // tile in screen-space
+    vec2 minTile = gl_WorkGroupID.xy * tileSize;
+    vec2 maxTile = (gl_WorkGroupID.xy + 1) * tileSize;
+
+    // convert tile to view space sitting on the near plane
+    vec3 minTileView = screenToView(minTile);
+    vec3 maxTileView = screenToView(maxTile);
+
+    float zFar = CAMERA_PROPERTIES.y;
+    float zNear = CAMERA_PROPERTIES.x;
+
+    float planeNear = zNear * pow(zFar / zNear, gl_WorkGroupID.z / float(gridDimensions.z));
+    float planeFar = zNear * pow(zFar / zNear, (gl_WorkGroupID.z + 1) / float(gridDimensions.z));
+
+    vec3 minPointNear = lineIntersectionWithZPlane(vec3(0, 0, 0), minTileView, planeNear);
+    vec3 minPointFar = lineIntersectionWithZPlane(vec3(0, 0, 0), minTileView, planeFar);
+    vec3 maxPointNear = lineIntersectionWithZPlane(vec3(0, 0, 0), maxTileView, planeNear);
+    vec3 maxPointFar = lineIntersectionWithZPlane(vec3(0, 0, 0), maxTileView, planeFar);
+
+    clusters[index].minPoint = vec4(min(minPointNear, minPointFar), 0.0);
+    clusters[index].maxPoint = vec4(max(maxPointNear, maxPointFar), 0.0);
+}

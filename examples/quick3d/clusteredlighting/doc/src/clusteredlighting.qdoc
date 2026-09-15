@@ -1,0 +1,134 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GFDL-1.3-no-invariants-only
+
+/*!
+    \example clusteredlighting
+    \ingroup quick3d-examples
+    \title Qt Quick 3D - Clustered Lighting Example
+    \examplecategory {3D}
+    \brief Demonstrates ComputePass usage with Clustered Lighting and volumetric fog.
+    \image clusteredlighting.webp  {Clustered Lighting example}
+
+    This example demonstrates how to use the Compute passes to implement
+    clustered lighting.
+
+    Unlike a regular scene where lights are specified using \l PointLight, \l SpotLight
+    or \l DirectionalLight, with clustered lighting the user can specify themselves
+    how the lights are handled. In this example the lights are specified by
+    providing a \l ShaderStorageBuffer with custom lights using custom C++ class.
+
+    Since these lights are not in any way processed by Qt Quick 3D, they are really
+    fast and there can be large number of lights in a scene. Downside is that these
+    lights do not allow using the automated shadow generation.
+
+    In clustered lighting, the view is divided into 3D grid of clusters and each
+    light gets assigned into each grid locations based on their influence to the scene.
+    This light grid is then read by \l CustomMaterial that has custom light calculations
+    based on the view position of the fragment. This way each fragment only processes
+    the lights that affect it, which is usually a lot smaller than the total amount
+    of lights.
+
+    \section1 Cluster Generation Pass
+
+    Before the clusters can be used, they must be initialized. The clusters
+    depend only on the view, not on the scene, so they only change when the
+    viewport or the camera's projection changes. Rather than track those
+    changes, the example simply runs the pass every frame.
+
+    Before we can start, we need to create the buffer for the clusters.
+    \snippet clusteredlighting/main.qml ShaderStorageBuffer usage
+
+    We can then run the clustering ComputePass:
+    \snippet clusteredlighting/main.qml clusterPass usage
+
+    \section1 Light Assignment Pass
+
+    We also then need to create buffer for the light data. The data is generated using
+    CustomLightData type we have created.
+    \snippet clusteredlighting/main.qml CustomLightData usage
+
+    We also need to create buffer that holds indices to lights per grid cell.
+    \snippet clusteredlighting/main.qml lightIndicesBuffer specification
+
+    Now we can run the assignment ComputePass
+    \snippet clusteredlighting/main.qml AssignmentPass usage
+
+    The cluster pass is nested in the assignment pass. A nested pass runs
+    before the pass that contains it, so the clusters are ready by the time
+    the lights are assigned to them. In the same way, both passes are nested
+    in the main color pass shown below, so that the lights are assigned
+    before the scene is rendered.
+
+    \section1 Scene Render Pass
+
+    Now we can render the scene and use the CustomLightingMaterial with
+    scene models to apply the lighting.
+    We use the \l RenderPass to render the scene
+    \snippet clusteredlighting/main.qml MainColorPass
+
+    The material is used like any other custom material
+    \snippet clusteredlighting/main.qml CustomLightingMaterial usage
+
+    \section1 Volumetric Fog
+
+    The clustered lights also light a volumetric fog, which an \l Effect adds
+    to the rendered scene. For each pixel, the effect reads the depth from the
+    main color pass's \l DepthTextureAttachment, which a
+    \l RenderOutputProvider exposes as a texture, and follows the view ray up
+    to that depth. The background has the depth of the far plane, so the fog
+    covers the background too.
+    \snippet clusteredlighting/main.qml Fog effect
+
+    The effect also uses the light buffers and the same parameters as the
+    light assignment pass.
+    \snippet clusteredlighting/main.qml Fog effect properties
+
+    The effect splits the ray at the depth slices of the light clusters, so
+    each segment of the ray lies in one cluster and only needs the lights
+    assigned to it. The fog attenuates both the scene behind it and the light
+    scattered further away.
+    \snippet clusteredlighting/fog_effect.frag slice loop
+
+    For each light, the light the fog scatters along a segment is integrated
+    in closed form rather than sampled at a few points along the ray, so
+    small, moving lights do not flicker.
+    \snippet clusteredlighting/fog_effect.frag scatteredAlongRay
+
+    \section1 Ice Crystals
+
+    The same effect also adds the glints of tiny ice crystals floating in the
+    air. Unlike the fog, the glints are individual points of light, so they
+    cannot be integrated along the ray. Instead, the effect places the
+    crystals in a grid of cells in world space, with at most one crystal in
+    each cell. Whether a cell holds a crystal, where in the cell it is, and how
+    it is oriented are all derived from a hash of the cell's coordinates, so
+    each crystal stays in the same place from frame to frame without being
+    stored anywhere. The grid moves slowly down over time, which makes the
+    crystals drift through the light.
+
+    For each pixel, the effect walks through the cells that the view ray
+    passes, up to the depth of the scene, so geometry hides the crystals
+    behind it. The walk stops after a fixed number of cells, so crystals only
+    appear near the camera. A crystal is drawn when it is within about a pixel
+    of the ray, so it stays a small point at any distance, and it fades with
+    the distance and with the fog in front of it. The lights that can reach
+    the crystal are the ones assigned to the cluster the crystal lies in.
+    \snippet clusteredlighting/fog_effect.frag crystal
+
+    Each crystal is a flat plate that reflects light like a two-sided mirror.
+    It only glints when its face is nearly perpendicular to the half vector
+    between the direction to the light and the direction to the camera, so
+    only a few of the crystals light up at a time, and which ones changes as
+    the crystals, the lights, and the camera move. The light reaching the
+    crystal falls off with distance in the same way as the light in the fog.
+    \snippet clusteredlighting/fog_effect.frag glint
+
+    Plate-shaped ice crystals tend to float horizontally. The \e {Ice crystal
+    tilt} setting limits how far the plates tilt away from horizontal. With a
+    small tilt, only crystals directly above or below a light reflect it
+    towards the camera, so the glints line up into light pillars. With a large
+    tilt, the plates face every direction and the glints are scattered all
+    around the lights. The \e {Ice crystals} setting controls the share of the
+    grid cells that hold a crystal, and setting it to zero turns the glints
+    off.
+*/

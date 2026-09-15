@@ -41,6 +41,7 @@ qt_internal_add_example(orderindependenttransparency)
 qt_internal_add_example(layers)
 qt_internal_add_example(userpasses)
 qt_internal_add_example(skymaterial)
+qt_internal_add_example(clusteredlighting)
 
 if(QT_ALLOW_DOWNLOAD)
     qt_internal_add_example(ssgilightmap)
