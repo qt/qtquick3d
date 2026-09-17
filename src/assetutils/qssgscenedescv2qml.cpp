@@ -1,0 +1,946 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+// Qt-Security score:significant reason:default
+
+#include "qssgscenedescv2qml_p.h"
+#include "qssgscenedescv2_p.h"
+#include "qssgscenedescv2keyframes_p.h"
+#include "qssgscenedescv2serialization_p.h"
+#include "qssgqmlutilities_p.h"
+
+#include <QtCore/qdir.h>
+#include <QtCore/qeasingcurve.h>
+#include <QtCore/qfile.h>
+#include <QtCore/qfileinfo.h>
+#include <QtCore/qhash.h>
+#include <QtCore/qlocale.h>
+#include <QtCore/qloggingcategory.h>
+#include <QtCore/qmetaobject.h>
+#include <QtCore/qmetasequence.h>
+#include <QtCore/qpoint.h>
+#include <QtCore/qrect.h>
+#include <QtCore/qset.h>
+#include <QtCore/qsize.h>
+#include <QtCore/qtextstream.h>
+#include <QtGui/qcolor.h>
+#include <QtGui/qmatrix4x4.h>
+#include <QtGui/qquaternion.h>
+#include <QtGui/qvector2d.h>
+#include <QtGui/qvector3d.h>
+#include <QtGui/qvector4d.h>
+
+#include <QtQml/private/qqmlmetatype_p.h>
+#include <QtQml/private/qqmltype_p.h>
+#include <QtQuick3D/private/qquick3dcontentlayer_p.h>
+#include <QtQuick3D/private/qquick3dnode_p.h>
+
+QT_BEGIN_NAMESPACE
+
+Q_STATIC_LOGGING_CATEGORY(lcSceneDescV2Qml, "qt.quick3d.assetutils.scenedescv2.qml")
+
+namespace QSSGSceneDescV2 {
+
+namespace {
+
+constexpr QLatin1StringView kDefaultModule("QtQuick3D");
+// Always imported: the Qt.vector3d(), Qt.quaternion() and color value types
+// used for property values are provided by QtQuick, not QtQml.
+constexpr QLatin1StringView kQuickModule("QtQuick");
+constexpr QLatin1StringView kImporterElement("Loader3D");
+// A 2D import is declared inside a plain Node; a non-local one through the
+// QtQuick Loader, since Loader3D only loads QtQuick3D objects.
+constexpr QLatin1StringView kNodeElement("Node");
+constexpr QLatin1StringView kItemLoaderElement("Loader");
+
+QQmlType qmlTypeForElement(const QByteArray &typeName)
+{
+    const QString name = QString::fromUtf8(typeName);
+    return QQmlMetaType::qmlType(QHashedStringRef(name.constData(), name.size()),
+                                 QHashedStringRef(), QTypeRevision());
+}
+
+// How an importer is declared: a local .qml file named like a type is used
+// as an element, and anything else goes through a Loader3D. A 2D import is
+// a Node holding the element, as in the live tree. A resource importer
+// cannot use a loader, which is a node.
+struct ImportInfo
+{
+    QString element;
+    QString directoryImport; // empty when no import statement is needed
+    bool asLoader = false;
+};
+
+ImportInfo importInfoFor(const Object &object, const QUrl &baseUrl)
+{
+    ImportInfo info;
+    const QUrl source = object.importSource();
+    if (source.isLocalFile()) {
+        const QFileInfo fileInfo(source.toLocalFile());
+        const QString baseName = fileInfo.completeBaseName();
+        // The name becomes the element as written, so it has to be a type
+        // name and nothing more.
+        if (fileInfo.suffix().compare(QLatin1StringView("qml"), Qt::CaseInsensitive) == 0
+            && !baseName.isEmpty() && baseName.at(0).isUpper() && isQmlIdentifier(baseName.toUtf8())) {
+            info.element = baseName;
+            const QString dir = fileInfo.absolutePath();
+            if (baseUrl.isLocalFile()) {
+                const QString relative = QDir(baseUrl.toLocalFile()).relativeFilePath(dir);
+                if (!relative.isEmpty() && relative != QLatin1StringView("."))
+                    info.directoryImport = relative;
+            } else {
+                info.directoryImport = dir;
+            }
+            return info;
+        }
+    }
+    const bool item2d = object.kind() == Object::Kind::Importer && static_cast<const Node &>(object).imports2D();
+    info.element = QString(item2d ? kItemLoaderElement : kImporterElement);
+    info.asLoader = true;
+    return info;
+}
+
+QString number(double value)
+{
+    if (qIsNaN(value) || qIsInf(value))
+        return QStringLiteral("0");
+    return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
+}
+
+QString number(float value)
+{
+    if (qIsNaN(value) || qIsInf(value))
+        return QStringLiteral("0");
+    return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
+}
+
+QString quoted(const QString &text)
+{
+    QString result;
+    result.reserve(text.size() + 2);
+    result += u'"';
+    for (const QChar ch : text) {
+        switch (ch.unicode()) {
+        case u'"':
+            result += QLatin1StringView("\\\"");
+            break;
+        case u'\\':
+            result += QLatin1StringView("\\\\");
+            break;
+        case u'\n':
+            result += QLatin1StringView("\\n");
+            break;
+        case u'\r':
+            result += QLatin1StringView("\\r");
+            break;
+        case u'\t':
+            result += QLatin1StringView("\\t");
+            break;
+        default:
+            result += ch;
+            break;
+        }
+    }
+    result += u'"';
+    return result;
+}
+
+QString call(QLatin1StringView function, const QStringList &args)
+{
+    return function + u'(' + args.join(QLatin1StringView(", ")) + u')';
+}
+
+class Writer
+{
+public:
+    Writer(const Component &component, QTextStream &stream, const QmlExportOptions &options)
+        : m_component(component), m_out(stream), m_options(options)
+    {
+    }
+
+    bool write();
+
+private:
+    void collect(const Object &object);
+    void collectNode(const Node &node);
+    void assignId(const Object &object);
+    void noteModule(const Object &object);
+
+    void writeObject(const Object &object, QLatin1StringView suffix = {});
+    void writeNode(const Node &node);
+    void writeImporterHeader(const Node &node);
+    void writeProperties(const Object &object);
+    void writeChildObjects(const Node &node);
+    void writeOwnedObjects(const Object &object);
+    void writeKeyframes(const KeyframeGroup &group);
+    void writeEasing(const QString &prefix, const QEasingCurve &curve, QStringList *inlineParts = nullptr);
+    bool skipProperty(const Object &object, const Property &property) const;
+    QString keyframeFileFor(const KeyframeGroup &group);
+
+    // Formats a property value as a QML expression. Returns false if the value
+    // cannot be expressed, in which case the property is skipped.
+    bool valueToQml(const Object &object, const Property &property, QString &out) const;
+    bool enumToQml(const Object &object, const Property &property, QString &out) const;
+    QString urlToQml(const QUrl &url) const;
+    QString referenceToQml(const QByteArray &id) const;
+
+    QString indent() const { return QString(m_depth * 4, u' '); }
+    QTextStream &line() { return m_out << indent(); }
+
+    const Component &m_component;
+    QTextStream &m_out;
+    const QmlExportOptions &m_options;
+
+    QHash<const Object *, QString> m_qmlIds;
+    QSet<QString> m_usedIds;
+    QSet<QString> m_modules;
+    QSet<QString> m_directoryImports;
+    QSet<QString> m_keyframeFiles;
+    int m_depth = 0;
+};
+
+bool Writer::write()
+{
+    if (m_component.roots().empty()) {
+        qCWarning(lcSceneDescV2Qml, "Nothing to export: the scene description has no root nodes");
+        return false;
+    }
+
+    // First pass: ids and imports for every object in the document.
+    for (const Resource *resource : m_component.resources())
+        collect(*resource);
+    if (m_options.writeCustomObjects) {
+        for (const Object *custom : m_component.customObjects())
+            collect(*custom);
+    }
+    for (const Node *root : m_component.roots())
+        collectNode(*root);
+
+    if (m_options.writeHeaderComment) {
+        m_out << "// Generated by the Qt Quick 3D scene description exporter.\n"
+              << "// This file is written from the editable scene description; edits\n"
+              << "// made here are not read back into it.\n\n";
+    }
+
+    m_modules.insert(QString(kQuickModule));
+    QStringList modules(m_modules.cbegin(), m_modules.cend());
+    modules.sort();
+    // Keep the two main modules first, in the conventional order.
+    if (modules.removeOne(kDefaultModule))
+        modules.prepend(QString(kDefaultModule));
+    if (modules.removeOne(kQuickModule))
+        modules.prepend(QString(kQuickModule));
+    for (const QString &module : modules)
+        m_out << "import " << module << '\n';
+    QStringList directories(m_directoryImports.cbegin(), m_directoryImports.cend());
+    directories.sort();
+    for (const QString &directory : directories)
+        m_out << "import " << quoted(directory) << '\n';
+    m_out << '\n';
+
+    const bool wrapRoots = m_component.roots().size() > 1;
+    if (wrapRoots) {
+        // Several roots: wrap them in a plain Node so the document has a single
+        // root element. Resources go into the wrapper.
+        QString wrapperId = QStringLiteral("scene");
+        int n = 1;
+        while (m_usedIds.contains(wrapperId))
+            wrapperId = QStringLiteral("scene%1").arg(++n);
+
+        m_out << "Node {\n";
+        ++m_depth;
+        line() << "id: " << wrapperId << '\n';
+        for (const Resource *resource : m_component.resources()) {
+            m_out << '\n';
+            writeObject(*resource);
+        }
+        if (m_options.writeCustomObjects) {
+            for (const Object *custom : m_component.customObjects()) {
+                m_out << '\n';
+                writeObject(*custom);
+            }
+        }
+        for (const Node *root : m_component.roots()) {
+            m_out << '\n';
+            writeNode(*root);
+        }
+        --m_depth;
+        m_out << "}\n";
+    } else {
+        writeNode(*m_component.roots().front());
+    }
+
+    return m_out.status() == QTextStream::Ok;
+}
+
+void Writer::collect(const Object &object)
+{
+    assignId(object);
+    object.forEachOwned([this](Object *owned) {
+        assignId(*owned);
+        noteModule(*owned);
+    });
+    if (object.kind() == Object::Kind::ResourceImporter) {
+        // Declared as its component element; it has no module of its own.
+        const ImportInfo info = importInfoFor(object, m_options.baseUrl);
+        if (!info.asLoader && !info.directoryImport.isEmpty())
+            m_directoryImports.insert(info.directoryImport);
+        return;
+    }
+    noteModule(object);
+}
+
+void Writer::collectNode(const Node &node)
+{
+    if (node.kind() == Object::Kind::Importer) {
+        assignId(node);
+        // The importer's own type comes from its document, its owned objects
+        // are written like anyone else's.
+        node.forEachOwned([this](Object *owned) {
+            assignId(*owned);
+            noteModule(*owned);
+        });
+        const ImportInfo info = importInfoFor(node, m_options.baseUrl);
+        // Loader3D and the Node around a 2D import come from QtQuick3D; the
+        // QtQuick Loader is covered by the always-present QtQuick import.
+        if (node.imports2D() || (info.asLoader && !node.imports2D()))
+            m_modules.insert(QString(kDefaultModule));
+        if (!info.asLoader && !info.directoryImport.isEmpty())
+            m_directoryImports.insert(info.directoryImport);
+    } else {
+        collect(node);
+    }
+    for (const std::unique_ptr<Node> &child : node.children())
+        collectNode(*child);
+}
+
+void Writer::assignId(const Object &object)
+{
+    if (object.id().isEmpty())
+        return;
+    QString base = QSSGQmlUtilities::sanitizeQmlId(QString::fromUtf8(object.id()));
+    QString candidate = base;
+    int n = 1;
+    while (m_usedIds.contains(candidate))
+        candidate = base + QString::number(++n);
+    m_usedIds.insert(candidate);
+    m_qmlIds.insert(&object, candidate);
+}
+
+void Writer::noteModule(const Object &object)
+{
+    // Prefer the module recorded in the description; fall back to looking the
+    // element name up in the registered types, then to QtQuick3D.
+    if (!object.module().isEmpty()) {
+        if (isDottedQmlIdentifier(object.module())) {
+            m_modules.insert(QString::fromUtf8(object.module()));
+        } else {
+            qCWarning(lcSceneDescV2Qml, "Skipping module '%s' of '%s': not a module URI",
+                      object.module().constData(), object.id().constData());
+        }
+        return;
+    }
+    const QQmlType type = qmlTypeForElement(object.typeName());
+    if (type.isValid() && !type.module().isEmpty())
+        m_modules.insert(type.module());
+    else
+        m_modules.insert(QString(kDefaultModule));
+}
+
+void Writer::writeObject(const Object &object, QLatin1StringView suffix)
+{
+    QString element = QString::fromUtf8(object.typeName());
+    if (object.kind() == Object::Kind::ResourceImporter) {
+        const ImportInfo info = importInfoFor(object, m_options.baseUrl);
+        if (info.asLoader) {
+            qCWarning(lcSceneDescV2Qml, "Skipping imported resource '%s': '%s' cannot be declared as an element",
+                      object.id().constData(), qPrintable(object.importSource().toString()));
+            // Nothing from the document goes into the comment; it is not
+            // validated and could end the comment.
+            line() << "// skipped an imported resource that cannot be declared as an element\n";
+            return;
+        }
+        element = info.element;
+    } else if (!isQmlIdentifier(object.typeName())) {
+        qCWarning(lcSceneDescV2Qml, "Skipping '%s': '%s' is not a QML type name", object.id().constData(),
+                  object.typeName().constData());
+        line() << "// skipped an object without a valid type name\n";
+        return;
+    }
+    line() << element << " {\n";
+    ++m_depth;
+    if (const auto it = m_qmlIds.constFind(&object); it != m_qmlIds.cend())
+        line() << "id: " << it.value() << '\n';
+    if (!object.objectName().isEmpty())
+        line() << "objectName: " << quoted(QString::fromUtf8(object.objectName())) << '\n';
+    writeProperties(object);
+    writeOwnedObjects(object);
+    if (const auto *group = dynamic_cast<const KeyframeGroup *>(&object))
+        writeKeyframes(*group);
+    --m_depth;
+    line() << "}" << suffix << '\n';
+}
+
+void Writer::writeOwnedObjects(const Object &object)
+{
+    // The type's default property takes its objects as plain child elements,
+    // like a Timeline's keyframe groups; any other list is assigned.
+    QByteArray defaultProperty;
+    if (const QMetaObject *mo = object.metaObject()) {
+        const int index = mo->indexOfClassInfo("DefaultProperty");
+        if (index >= 0)
+            defaultProperty = mo->classInfo(index).value();
+    }
+    for (const QByteArray &listProperty : object.ownedListNames()) {
+        const Object::OwnedList &owned = object.ownedObjects(listProperty);
+        if (owned.empty())
+            continue;
+        if (!isQmlIdentifier(listProperty)) {
+            qCWarning(lcSceneDescV2Qml, "Skipping list '%s' on '%s': not a property name",
+                      listProperty.constData(), object.id().constData());
+            continue;
+        }
+        if (listProperty == defaultProperty) {
+            for (const std::unique_ptr<Object> &child : owned) {
+                m_out << '\n';
+                writeObject(*child);
+            }
+            continue;
+        }
+        line() << listProperty << ": [\n";
+        ++m_depth;
+        for (size_t i = 0; i < owned.size(); ++i)
+            writeObject(*owned[i], i + 1 < owned.size() ? QLatin1StringView(",") : QLatin1StringView());
+        --m_depth;
+        line() << "]\n";
+    }
+}
+
+void Writer::writeEasing(const QString &prefix, const QEasingCurve &input, QStringList *inlineParts)
+{
+    const QEasingCurve curve = normalizedEasing(input);
+    const QEasingCurve defaults(curve.type());
+    QStringList parts;
+    if (curve.type() == QEasingCurve::BezierSpline) {
+        // Assigning the curve sets the type as well.
+        QStringList points;
+        for (const QPointF &point : curve.toCubicSpline())
+            points << number(point.x()) << number(point.y());
+        parts << prefix + QLatin1StringView(".bezierCurve: [") + points.join(QLatin1StringView(", ")) + u']';
+    } else {
+        if (curve.type() != QEasingCurve::Linear) {
+            parts << prefix + QLatin1StringView(".type: Easing.")
+                            + QLatin1StringView(QMetaEnum::fromType<QEasingCurve::Type>().valueToKey(curve.type()));
+        }
+        if (curve.amplitude() != defaults.amplitude())
+            parts << prefix + QLatin1StringView(".amplitude: ") + number(curve.amplitude());
+        if (curve.period() != defaults.period())
+            parts << prefix + QLatin1StringView(".period: ") + number(curve.period());
+        if (curve.overshoot() != defaults.overshoot())
+            parts << prefix + QLatin1StringView(".overshoot: ") + number(curve.overshoot());
+    }
+    if (inlineParts) {
+        *inlineParts << parts;
+        return;
+    }
+    for (const QString &part : std::as_const(parts))
+        line() << part << '\n';
+}
+
+QString Writer::keyframeFileFor(const KeyframeGroup &group)
+{
+    const int threshold = m_options.keyframeFileThreshold;
+    if (threshold < 0 || group.keyCount() <= threshold || !m_options.baseUrl.isLocalFile() || !group.isPackable())
+        return QString();
+
+    // animations/<timeline>_<group index>_<property>.qad
+    QString owner = QStringLiteral("timeline");
+    size_t index = 0;
+    if (const Object *timeline = group.owner()) {
+        if (const auto it = m_qmlIds.constFind(timeline); it != m_qmlIds.cend())
+            owner = it.value();
+        else if (!timeline->objectName().isEmpty())
+            owner = QSSGQmlUtilities::sanitizeQmlId(QString::fromUtf8(timeline->objectName()));
+        index = timeline->indexOfOwned(&group);
+    }
+    QString property = QString::fromUtf8(group.targetProperty());
+    property.replace(u'.', u'_');
+    QString relative = QStringLiteral("animations/%1_%2_%3.qad").arg(owner).arg(index).arg(property);
+    for (int n = 2; m_keyframeFiles.contains(relative); ++n)
+        relative = QStringLiteral("animations/%1_%2_%3_%4.qad").arg(owner).arg(index).arg(property).arg(n);
+
+    const QDir baseDir(m_options.baseUrl.toLocalFile());
+    const QString path = baseDir.filePath(relative);
+    if (!baseDir.mkpath(QFileInfo(path).absolutePath())) {
+        qCWarning(lcSceneDescV2Qml, "Cannot create the directory for '%s'", qPrintable(path));
+        return QString();
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(group.packedKeyframeData()) < 0) {
+        qCWarning(lcSceneDescV2Qml, "Cannot write keyframe file '%s': %s", qPrintable(path),
+                  qPrintable(file.errorString()));
+        return QString();
+    }
+    m_keyframeFiles.insert(relative);
+    if (m_options.writtenFiles)
+        m_options.writtenFiles->append(path);
+    return relative;
+}
+
+void Writer::writeKeyframes(const KeyframeGroup &group)
+{
+    if (group.keyCount() == 0)
+        return;
+    const QString file = keyframeFileFor(group);
+    if (!file.isEmpty()) {
+        line() << "keyframeSource: " << quoted(file) << '\n';
+        return;
+    }
+    for (const Keyframe &key : group.expandedKeys()) {
+        QString value;
+        if (!valueToQml(group, Property(QByteArrayLiteral("value"), key.value), value)) {
+            qCWarning(lcSceneDescV2Qml, "Skipping a key of '%s': its value has no QML representation",
+                      group.targetProperty().constData());
+            continue;
+        }
+        QStringList parts{ QLatin1StringView("frame: ") + number(key.frame), QLatin1StringView("value: ") + value };
+        writeEasing(QStringLiteral("easing"), key.easing, &parts);
+        line() << "Keyframe { " << parts.join(QLatin1StringView("; ")) << " }\n";
+    }
+}
+
+bool Writer::skipProperty(const Object &object, const Property &property) const
+{
+    const QByteArray name = property.name();
+    // The object's own name is written with its id.
+    if (name == "objectName" && !object.objectName().isEmpty())
+        return true;
+    // A group's keys are written from the description; a keyframeSource
+    // would load keys on top of them.
+    if (name == "keyframeSource" && dynamic_cast<const KeyframeGroup *>(&object)
+        && static_cast<const KeyframeGroup &>(object).keyCount() > 0) {
+        return true;
+    }
+    // A timeline's animations target the timeline implicitly.
+    if (object.ownerListProperty() == "animations" && (name == "target" || name == "property"))
+        return true;
+    return false;
+}
+
+void Writer::writeNode(const Node &node)
+{
+    const bool isImporter = node.kind() == Object::Kind::Importer;
+    const bool is2D = isImporter && node.imports2D();
+    if (!isImporter && !isQmlIdentifier(node.typeName())) {
+        qCWarning(lcSceneDescV2Qml, "Skipping '%s': '%s' is not a QML type name", node.id().constData(),
+                  node.typeName().constData());
+        line() << "// skipped a node without a valid type name\n";
+        return;
+    }
+    if (isImporter && !is2D) {
+        writeImporterHeader(node);
+    } else {
+        // A 2D import is a Node holding the item, so its header is a Node's.
+        line() << (is2D ? QString(kNodeElement) : QString::fromUtf8(node.typeName())) << " {\n";
+        ++m_depth;
+    }
+    if (const auto it = m_qmlIds.constFind(&node); it != m_qmlIds.cend())
+        line() << "id: " << it.value() << '\n';
+    if (!node.objectName().isEmpty())
+        line() << "objectName: " << quoted(QString::fromUtf8(node.objectName())) << '\n';
+    if (isImporter && !is2D && importInfoFor(node, m_options.baseUrl).asLoader)
+        line() << "source: " << urlToQml(node.importSource()) << '\n';
+    writeProperties(node);
+    writeOwnedObjects(node);
+    writeChildObjects(node);
+    if (is2D) {
+        const ImportInfo info = importInfoFor(node, m_options.baseUrl);
+        m_out << '\n';
+        line() << info.element << " {\n";
+        if (info.asLoader) {
+            ++m_depth;
+            line() << "source: " << urlToQml(node.importSource()) << '\n';
+            --m_depth;
+        }
+        line() << "}\n";
+    }
+    for (const std::unique_ptr<Node> &child : node.children()) {
+        m_out << '\n';
+        writeNode(*child);
+    }
+    --m_depth;
+    line() << "}\n";
+}
+
+void Writer::writeImporterHeader(const Node &node)
+{
+    const ImportInfo info = importInfoFor(node, m_options.baseUrl);
+    line() << info.element << " {\n";
+    ++m_depth;
+}
+
+void Writer::writeChildObjects(const Node &node)
+{
+    // Resources and custom objects are declared inside the document root so
+    // their ids are in scope for the whole node tree.
+    const bool isDocumentRoot = m_component.roots().size() == 1 && m_component.roots().front() == &node;
+    if (!isDocumentRoot)
+        return;
+    for (const Resource *resource : m_component.resources()) {
+        m_out << '\n';
+        writeObject(*resource);
+    }
+    if (!m_options.writeCustomObjects)
+        return;
+    for (const Object *custom : m_component.customObjects()) {
+        m_out << '\n';
+        writeObject(*custom);
+    }
+}
+
+void Writer::writeProperties(const Object &object)
+{
+    const QMetaObject *mo = object.metaObject();
+    for (const Property &property : object.properties()) {
+        if (!isDottedQmlIdentifier(property.name())) {
+            qCWarning(lcSceneDescV2Qml, "Skipping property '%s' on '%s': not a property name",
+                      property.name().constData(), object.id().constData());
+            continue;
+        }
+        // When the type is known, drop what QML could not assign: properties
+        // the type does not have, and read-only ones (a description can carry
+        // both, e.g. mirrored from a live object). List properties are assigned
+        // through QQmlListProperty and report as non-writable, so they pass.
+        if (mo) {
+            const int index = mo->indexOfProperty(property.name().constData());
+            if (index < 0) {
+                qCWarning(lcSceneDescV2Qml, "Skipping unknown property '%s' on %s '%s'",
+                          property.name().constData(), object.typeName().constData(),
+                          object.id().constData());
+                continue;
+            }
+            const QMetaProperty mp = mo->property(index);
+            const bool isList = property.flags().testFlag(Property::IsObjectRefList)
+                    || QByteArrayView(mp.typeName()).startsWith("QQmlListProperty");
+            if (!isList && !mp.isWritable()) {
+                qCWarning(lcSceneDescV2Qml, "Skipping read-only property '%s' on '%s'",
+                          property.name().constData(), object.id().constData());
+                continue;
+            }
+        }
+        if (skipProperty(object, property))
+            continue;
+        if (property.value().metaType().id() == QMetaType::QEasingCurve) {
+            // A grouped property: one line per parameter.
+            writeEasing(QString::fromUtf8(property.name()), property.value().value<QEasingCurve>());
+            continue;
+        }
+        QString value;
+        if (!valueToQml(object, property, value)) {
+            qCDebug(lcSceneDescV2Qml, "Skipping property '%s' on '%s': no QML representation",
+                    property.name().constData(), object.id().constData());
+            continue;
+        }
+        line() << property.name() << ": " << value << '\n';
+    }
+}
+
+QString Writer::referenceToQml(const QByteArray &id) const
+{
+    if (id.isEmpty())
+        return QStringLiteral("null");
+    const Object *target = m_component.objectById(id);
+    if (!target)
+        return QStringLiteral("null");
+    const auto it = m_qmlIds.constFind(target);
+    return it != m_qmlIds.cend() ? it.value() : QStringLiteral("null");
+}
+
+QString Writer::urlToQml(const QUrl &url) const
+{
+    if (url.isLocalFile() && m_options.baseUrl.isLocalFile()) {
+        const QDir base(m_options.baseUrl.toLocalFile());
+        return quoted(base.relativeFilePath(url.toLocalFile()));
+    }
+    return quoted(url.toString());
+}
+
+bool Writer::enumToQml(const Object &object, const Property &property, QString &out) const
+{
+    const QVariant &value = property.value();
+    bool ok = false;
+    const int intValue = value.toInt(&ok);
+    if (!ok)
+        return false;
+
+    const QMetaObject *mo = object.metaObject();
+    const int index = mo ? mo->indexOfProperty(property.name().constData()) : -1;
+    if (index < 0) {
+        out = QString::number(intValue);
+        return true;
+    }
+
+    const QMetaProperty mp = mo->property(index);
+    if (!mp.isEnumType()) {
+        out = QString::number(intValue);
+        return true;
+    }
+
+    const QMetaEnum me = mp.enumerator();
+    const QByteArray keys = me.isFlag() ? me.valueToKeys(intValue) : QByteArray(me.valueToKey(intValue));
+    if (keys.isEmpty()) {
+        out = QString::number(intValue);
+        return true;
+    }
+
+    // Scope the keys with the QML element that declares the enum, falling back
+    // to the object's own element (enums are inherited in QML). Qt namespace
+    // enums are reachable through the Qt object.
+    QString scope;
+    const QMetaObject *declaring = me.enclosingMetaObject();
+    if (declaring == &Qt::staticMetaObject) {
+        scope = QStringLiteral("Qt");
+    } else if (declaring) {
+        const QQmlType type = QQmlMetaType::qmlType(declaring);
+        if (type.isValid() && !type.elementName().isEmpty())
+            scope = type.elementName();
+    }
+    if (scope.isEmpty())
+        scope = QString::fromUtf8(object.typeName());
+
+    QStringList parts;
+    for (const QByteArray &key : keys.split('|'))
+        parts.append(scope + u'.' + QString::fromUtf8(key.trimmed()));
+    out = parts.join(QLatin1StringView(" | "));
+    return true;
+}
+
+// Node.layers is an int holding ContentLayer flags. Written with the flag
+// names it stays readable, and the aggregates come out as themselves
+// (LayerAll, LayerNone). Bits the enum does not name fall back to the number.
+static bool layersToQml(int mask, QString &out)
+{
+    const QMetaObject &mo = QQuick3DContentLayer::staticMetaObject;
+    const QMetaEnum me = mo.enumerator(mo.indexOfEnumerator("LayerFlags"));
+    const QByteArray keys = me.valueToKeys(mask);
+    if (keys.isEmpty()) {
+        out = QString::number(mask);
+        return true;
+    }
+    QStringList parts;
+    for (const QByteArray &key : keys.split('|'))
+        parts.append(QStringLiteral("ContentLayer.") + QString::fromUtf8(key.trimmed()));
+    out = parts.join(QLatin1StringView(" | "));
+    return true;
+}
+
+static bool isNodeLayers(const Object &object, const Property &property)
+{
+    if (property.name() != QByteArrayView("layers") || property.value().metaType().id() != QMetaType::Int)
+        return false;
+    const QMetaObject *mo = object.metaObject();
+    return mo && mo->inherits(&QQuick3DNode::staticMetaObject);
+}
+
+bool Writer::valueToQml(const Object &object, const Property &property, QString &out) const
+{
+    const QVariant &value = property.value();
+    const Property::Flags flags = property.flags();
+
+    if (flags.testFlag(Property::IsObjectRef)) {
+        out = referenceToQml(value.toByteArray());
+        return true;
+    }
+
+    if (flags.testFlag(Property::IsObjectRefList)) {
+        QStringList refs;
+        for (const QByteArray &id : value.value<QByteArrayList>()) {
+            const QString ref = referenceToQml(id);
+            if (ref != QLatin1StringView("null"))
+                refs.append(ref);
+        }
+        out = u'[' + refs.join(QLatin1StringView(", ")) + u']';
+        return true;
+    }
+
+    if (!value.isValid())
+        return false;
+
+    if (isNodeLayers(object, property))
+        return layersToQml(value.toInt(), out);
+
+    if (flags.testFlag(Property::IsEnumFlag)
+        || (value.metaType().flags() & (QMetaType::IsEnumeration | QMetaType::IsUnsignedEnumeration))) {
+        return enumToQml(object, property, out);
+    }
+
+    if (flags.testFlag(Property::IsUrl) || value.metaType().id() == QMetaType::QUrl) {
+        out = urlToQml(value.toUrl());
+        return true;
+    }
+
+    if (property.name() == "loops" && value.toInt() < 0) {
+        // Animation.Infinite, for the animation types that have loops (which
+        // read back any negative count as -1).
+        for (const QMetaObject *mo = object.metaObject(); mo; mo = mo->superClass()) {
+            if (qstrcmp(mo->className(), "QQuickAbstractAnimation") == 0) {
+                out = QStringLiteral("Animation.Infinite");
+                return true;
+            }
+        }
+    }
+
+    switch (value.metaType().id()) {
+    case QMetaType::Bool:
+        out = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        return true;
+    case QMetaType::Int:
+    case QMetaType::Short:
+    case QMetaType::Long:
+    case QMetaType::LongLong:
+        out = QString::number(value.toLongLong());
+        return true;
+    case QMetaType::UInt:
+    case QMetaType::UShort:
+    case QMetaType::ULong:
+    case QMetaType::ULongLong:
+        out = QString::number(value.toULongLong());
+        return true;
+    case QMetaType::Float:
+        out = number(value.toFloat());
+        return true;
+    case QMetaType::Double:
+        out = number(value.toDouble());
+        return true;
+    case QMetaType::QString:
+        out = quoted(value.toString());
+        return true;
+    case QMetaType::QByteArray:
+        out = quoted(QString::fromUtf8(value.toByteArray()));
+        return true;
+    case QMetaType::QColor:
+        out = QSSGQmlUtilities::colorToQml(value.value<QColor>());
+        return true;
+    case QMetaType::QVector2D: {
+        const QVector2D v = value.value<QVector2D>();
+        out = call(QLatin1StringView("Qt.vector2d"), { number(v.x()), number(v.y()) });
+        return true;
+    }
+    case QMetaType::QVector3D: {
+        const QVector3D v = value.value<QVector3D>();
+        out = call(QLatin1StringView("Qt.vector3d"), { number(v.x()), number(v.y()), number(v.z()) });
+        return true;
+    }
+    case QMetaType::QVector4D: {
+        const QVector4D v = value.value<QVector4D>();
+        out = call(QLatin1StringView("Qt.vector4d"),
+                   { number(v.x()), number(v.y()), number(v.z()), number(v.w()) });
+        return true;
+    }
+    case QMetaType::QQuaternion: {
+        const QQuaternion q = value.value<QQuaternion>();
+        out = call(QLatin1StringView("Qt.quaternion"),
+                   { number(q.scalar()), number(q.x()), number(q.y()), number(q.z()) });
+        return true;
+    }
+    case QMetaType::QMatrix4x4: {
+        const QMatrix4x4 m = value.value<QMatrix4x4>();
+        QStringList args;
+        // Qt.matrix4x4() takes the values in row-major order.
+        for (int row = 0; row < 4; ++row) {
+            for (int col = 0; col < 4; ++col)
+                args.append(number(m(row, col)));
+        }
+        out = call(QLatin1StringView("Qt.matrix4x4"), args);
+        return true;
+    }
+    case QMetaType::QSize: {
+        const QSize s = value.toSize();
+        out = call(QLatin1StringView("Qt.size"), { QString::number(s.width()), QString::number(s.height()) });
+        return true;
+    }
+    case QMetaType::QSizeF: {
+        const QSizeF s = value.toSizeF();
+        out = call(QLatin1StringView("Qt.size"), { number(s.width()), number(s.height()) });
+        return true;
+    }
+    case QMetaType::QPoint: {
+        const QPoint p = value.toPoint();
+        out = call(QLatin1StringView("Qt.point"), { QString::number(p.x()), QString::number(p.y()) });
+        return true;
+    }
+    case QMetaType::QPointF: {
+        const QPointF p = value.toPointF();
+        out = call(QLatin1StringView("Qt.point"), { number(p.x()), number(p.y()) });
+        return true;
+    }
+    case QMetaType::QRect: {
+        const QRect r = value.toRect();
+        out = call(QLatin1StringView("Qt.rect"),
+                   { QString::number(r.x()), QString::number(r.y()), QString::number(r.width()),
+                     QString::number(r.height()) });
+        return true;
+    }
+    case QMetaType::QRectF: {
+        const QRectF r = value.toRectF();
+        out = call(QLatin1StringView("Qt.rect"),
+                   { number(r.x()), number(r.y()), number(r.width()), number(r.height()) });
+        return true;
+    }
+    default:
+        break;
+    }
+
+    // A list of values, such as a ProceduralMesh's positions or indexes: an
+    // array of what each element is written as on its own.
+    if (value.canConvert<QMetaSequence::Iterable>()) {
+        QStringList items;
+        for (const QVariant &element : value.value<QMetaSequence::Iterable>()) {
+            QString item;
+            if (!valueToQml(object, Property(property.name(), element), item))
+                return false;
+            items.append(item);
+        }
+        out = u'[' + items.join(QLatin1StringView(", ")) + u']';
+        return true;
+    }
+
+    // Last resort: anything with a string form is written as a string literal.
+    // This matches the CBOR writer's fallback for unknown types.
+    if (value.canConvert<QString>()) {
+        qCWarning(lcSceneDescV2Qml, "Property '%s' of type '%s' written as a string literal",
+                  property.name().constData(), value.metaType().name());
+        out = quoted(value.toString());
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool writeQml(const Component &component, QTextStream &stream, const QmlExportOptions &options)
+{
+    Writer writer(component, stream, options);
+    return writer.write();
+}
+
+bool writeQml(const Component &component, QIODevice *device, const QmlExportOptions &options)
+{
+    if (!device)
+        return false;
+    QTextStream stream(device);
+    return writeQml(component, stream, options);
+}
+
+QString toQml(const Component &component, const QmlExportOptions &options)
+{
+    QString result;
+    QTextStream stream(&result);
+    if (!writeQml(component, stream, options))
+        return QString();
+    stream.flush();
+    return result;
+}
+
+} // namespace QSSGSceneDescV2
+
+QT_END_NAMESPACE

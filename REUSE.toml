@@ -29,6 +29,7 @@ path = ["tests/**.png", "tests/**.jpg", "tests/**.mesh", "tests/**.frag",
         "tests/**.bin", "tests/**.gltf",
         "tests/auto/exr/data/**.exr",
         "tests/baseline/data/particles3d/qt_logo_in_4096.cbor",
+        "tests/auto/assetutils/scenedescv2/data/fuzz/**.cbor",
         "tests/baseline/scenegrabber_xr/testscenes/maps/oulu_2.jpeg",
         "tests/baseline/data/shared/maps/oulu_2.jpeg",
         "tests/libfuzzer/**.dict"]

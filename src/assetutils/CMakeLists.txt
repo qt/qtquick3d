@@ -12,6 +12,11 @@ qt_internal_add_qml_module(Quick3DAssetUtils
     SOURCES
         qtquick3dassetutilsglobal_p.h
         qssgscenedesc.cpp qssgscenedesc_p.h
+        qssgscenedescv2.cpp qssgscenedescv2_p.h
+        qssgscenedescv2sync.cpp qssgscenedescv2sync_p.h
+        qssgscenedescv2keyframes.cpp qssgscenedescv2keyframes_p.h
+        qssgscenedescv2serialization_p.h
+        qssgscenedescv2qml.cpp qssgscenedescv2qml_p.h
         qssgqmlutilities.cpp qssgqmlutilities_p.h
         qssgsceneedit.cpp qssgsceneedit_p.h
         qssgrtutilities.cpp qssgrtutilities_p.h
@@ -21,6 +26,7 @@ qt_internal_add_qml_module(Quick3DAssetUtils
     LIBRARIES
         Qt::CorePrivate
         Qt::GuiPrivate
+        Qt::QmlPrivate
         Qt::Quick3DAssetImportPrivate
         Qt::Quick3DRuntimeRenderPrivate
         Qt::Quick3DPrivate

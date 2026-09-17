@@ -35,6 +35,14 @@ utils/qssgmesh/read
     examples/, which cover every supported version of the format. Findings go
     in tests/auto/utils/mesh/data/fuzz.
 
+assetutils/qssgscenedescv2/read
+    The v2 scene description reader (Component::fromCbor()): every map key,
+    value array and type tag, nested objects, keyframe groups and easing
+    curves, and then both writers, CBOR and QML, over whatever was read, since
+    they trust the model the reader built. Seeds: documents written by
+    tst_scenedescv2 (any Component::toCbor() output will do). Findings go in
+    tests/auto/assetutils/scenedescv2/data/fuzz.
+
 texturehelpers/qssgexrreader/read
     The whole file path: magic, version, attributes, offset table and every
     chunk. Seeds: the fixture set in tests/auto/exr/data. Findings go in
