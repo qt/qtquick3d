@@ -1150,9 +1150,19 @@ static ValueToQmlResult valueToQml(const QSSGSceneDesc::Node &target, const QSSG
 static void writeNodeProperties(const QSSGSceneDesc::Node &node, OutputContext &output,
                                 const char *skipProperty = nullptr)
 {
+    using NodeType = QSSGSceneDesc::Node::Type;
     QSSGQmlScopedIndent scopedIndent(output);
 
     indent(output) << u"id: "_s << getIdForNode(node) << u'\n';
+
+    // Content layers are not inherited, and the nodes inside a generated
+    // component are not reachable from the scene using it. Bind them to the
+    // root's layers so assigning layers to the component applies to all of
+    // it, the way a hand-written asset would be expected to behave.
+    const bool spatial = node.nodeType == NodeType::Transform || node.nodeType == NodeType::Model
+            || node.nodeType == NodeType::Light;
+    if (spatial && output.type == OutputContext::NodeTree && node.scene && node.scene->root && node.scene->root != &node)
+        indent(output) << u"layers: "_s << getIdForNode(*node.scene->root) << u".layers\n"_s;
 
     // Set Object Name if one exists
     if (node.name.size()) {
