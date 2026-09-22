@@ -2591,7 +2591,7 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     expectedFormat = QSSGBufferManager::toRhiFormat(colorAttachment->format());
                 }
                 const auto &texture = renderTarget->getColorTexture(i);
-                needsBuild = needsBuild || needsRebuild(&(*texture->texture()), targetSize, expectedFormat);
+                needsBuild = needsBuild || needsRebuild(texture.texture(), targetSize, expectedFormat);
             }
 
             // depthStencilBuffer
@@ -2601,11 +2601,10 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
             // depthTexture
             if (depthTextureAllocCommand) {
                 const auto format = QSSGBufferManager::toRhiFormat(depthTextureAllocCommand->format());
-                const auto &depthTextureWrapper = renderTarget->getDepthTexture();
-                needsBuild = depthTextureWrapper == nullptr;
-                needsBuild = needsBuild || needsRebuild(&(*depthTextureWrapper->texture()), targetSize, format);
+                const auto &depthTexture = renderTarget->getDepthTexture();
+                needsBuild = !depthTexture.isValid() || needsRebuild(depthTexture.texture(), targetSize, format);
             } else {
-                if (renderTarget->getDepthTexture() != nullptr)
+                if (renderTarget->getDepthTexture().isValid())
                     needsBuild = true;
             }
 
@@ -2644,10 +2643,11 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     const auto &name = colorAttCmd->m_name;
                     const auto format = QSSGBufferManager::toRhiFormat(colorAttCmd->format());
                     const auto &allocateTexCmd = colorAttCmd->m_textureCmd;
-                    if (allocateTexCmd->texture() && !needsRebuild(&(*allocateTexCmd->texture()->texture()), targetSize, format)) {
-                        // NOTE: The QRhiTexture is tracked by the QSSGUserRenderPassManager, even if we create a new
-                        //       shared pointer wrapper here, it will ask the manager before destroying it.
-                        textures.push_back(allocateTexCmd->texture()->texture().get());
+                    const auto &existingTexture = allocateTexCmd->texture();
+                    if (existingTexture.isValid() && !needsRebuild(existingTexture.texture(), targetSize, format)) {
+                        // NOTE: The QRhiTexture is owned and reference counted by the QSSGRhiContext, so the
+                        //       new wrapper created for it in setDescription() below only adds a reference.
+                        textures.push_back(existingTexture.texture());
                     } else {
                         auto *tex = rhiCtx->rhi()->newTexture(format, targetSize, ps.samples, QRhiTexture::RenderTarget);
                         tex->setName(name);
@@ -2669,8 +2669,9 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     rtDesc.setDepthStencilBuffer(renderBuffer);
             } else if (depthTextureAllocCommand) {
                 const auto format = QSSGBufferManager::toRhiFormat(depthTextureAllocCommand->format());
-                if (depthTextureAllocCommand->texture() && !needsRebuild(&(*depthTextureAllocCommand->texture()->texture()), targetSize, format)) {
-                    rtDesc.setDepthTexture(depthTextureAllocCommand->texture()->texture().get());
+                const auto &existingDepthTexture = depthTextureAllocCommand->texture();
+                if (existingDepthTexture.isValid() && !needsRebuild(existingDepthTexture.texture(), targetSize, format)) {
+                    rtDesc.setDepthTexture(existingDepthTexture.texture());
                 } else {
                     // Create new depth texture
                     QRhiTexture *depthTex = rhiCtx->rhi()->newTexture(format, targetSize, ps.samples, QRhiTexture::RenderTarget);
@@ -2680,8 +2681,8 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
             }
 
             if (createSucceeded) {
-                // Set description takes ownership of rtDesc and the textures inside it (Color + Depth).
-                renderTarget->setDescription(rhiCtx->rhi(), std::move(rtDesc), passNode->renderTargetFlags);
+                // Set description hands rtDesc and the textures inside it (Color + Depth) over to the context.
+                renderTarget->setDescription(*rhiCtx, std::move(rtDesc), passNode->renderTargetFlags);
 
                 // Now we can update the allocators for the color attachments that were created here.
                 // The implicit default attachment has no command, so only command-backed

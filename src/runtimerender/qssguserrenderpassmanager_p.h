@@ -28,7 +28,7 @@ QT_BEGIN_NAMESPACE
 class QSSGRenderUserPass;
 class QSSGRenderUserPassBase;
 
-class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGUserRenderPassManager : public std::enable_shared_from_this<QSSGUserRenderPassManager>
+class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGUserRenderPassManager
 {
     enum class Private { Initialize };
 public:
@@ -65,9 +65,6 @@ public:
 
     void releaseAll();
 
-    void unregisterManagedTexture(QSSGManagedRhiTexture *textureWrapper);
-    void registerManagedTexture(QSSGManagedRhiTexture *textureWrapper);
-
     static constexpr size_t maxUserPassSlots() { return 16; }
     qsizetype acquireUserPassSlot();
 
@@ -80,30 +77,14 @@ private:
 
     friend class QSSGBufferManager;
 
-    using TextureWrappers = std::vector<QSSGManagedRhiTexture *>;
-    using DeferredReleaseTextures = QSet<QRhiTexture *>;
-
-    // If return false the texture is not tracked and should be released by caller!!!
-    [[nodiscard]] bool derefTexture(QRhiTexture *texture);
-    void refTexture(QRhiTexture *texture);
-
-    [[nodiscard]] bool derefTexture(const std::unique_ptr<QRhiTexture> &texture);
-    void refTexture(const std::unique_ptr<QRhiTexture> &texture);
-
+    // The render targets of the passes rendered by this layer. The QRhiTextures
+    // backing them are owned by the QSSGRhiContext, see QSSGManagedRhiTexture.
     QHash<const QSSGRenderUserPass *, QSSGRhiRenderableTextureV2Ptr> m_renderPassRenderTargets;
     UserPassSet m_scheduledUserPasses;
 
     // Sub-passes we have already warned about when a schedule request was
     // rejected; keeps the per-frame provider path from spamming the warning.
     QSet<const QSSGRenderUserPassBase *> m_subPassScheduleWarned;
-
-    QHash<QRhiTexture *, size_t> m_trackedTextures;
-
-    // We keep a list of these so we can notify them that it's
-    // time to release their textures.
-    TextureWrappers m_trackedTextureWrappers;
-
-    DeferredReleaseTextures m_deferredReleaseTextures;
 
     size_t m_userPassSlotsUsed = 0;
 

@@ -38,7 +38,6 @@ struct QSSGRenderModel;
 struct QSSGRenderMesh;
 class QSSGRenderGraphObject;
 class QSSGBufferManager;
-class QSSGUserRenderPassManager;
 class QSSGRenderUserPassBase;
 
 struct QSSGRhiInputAssemblerStatePrivate
@@ -735,65 +734,60 @@ struct QSSGRhiDrawCallData
     }
 };
 
+// A managed rhi texture is a wrapper around a QRhiTexture that is owned by the QSSG RHI context
+// and can be used by the user code without worrying about its lifetime.
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGManagedRhiTexture
 {
     enum class Private { Initialize };
-    Q_DISABLE_COPY(QSSGManagedRhiTexture)
 public:
-    using Ptr = std::unique_ptr<QSSGManagedRhiTexture>;
-
-    const std::unique_ptr<QRhiTexture> &texture() const { return m_texture; }
+    // Valid for as long as the wrapper is, see isValid().
+    QRhiTexture *texture() const { return m_texture; }
 
     [[nodiscard]] bool isValid() const { return m_texture != nullptr; }
 
     QSSGManagedRhiTexture() = default;
-    QSSGManagedRhiTexture(const std::shared_ptr<QSSGUserRenderPassManager> &manager, QRhiTexture *texture, Private);
-    QSSGManagedRhiTexture(const std::shared_ptr<QSSGUserRenderPassManager> &manager, std::unique_ptr<QRhiTexture> texture);
+    QSSGManagedRhiTexture(QSSGRhiContextPrivate &rhiCtxD, QRhiTexture *texture, Private);
     ~QSSGManagedRhiTexture();
 
-    [[nodiscard]] static Ptr make_copy(const Ptr &other)
-    {
-        return std::make_unique<QSSGManagedRhiTexture>(other->m_manager, other->m_texture.get(), Private::Initialize);
-    }
+    QSSGManagedRhiTexture(const QSSGManagedRhiTexture &other);
+    QSSGManagedRhiTexture &operator=(const QSSGManagedRhiTexture &other);
 
-private:
-    friend class QSSGRhiRenderableTextureV2;
-    friend class QSSGUserRenderPassManager;
+    QSSGManagedRhiTexture(QSSGManagedRhiTexture &&other) noexcept;
+    QSSGManagedRhiTexture &operator=(QSSGManagedRhiTexture &&other) noexcept;
 
     void invalidate();
 
-    std::shared_ptr<QSSGUserRenderPassManager> m_manager;
-    std::unique_ptr<QRhiTexture> m_texture;
-};
+private:
+    friend class QSSGRhiContextPrivate;
 
-using QSSGManagedRhiTexturePtr = QSSGManagedRhiTexture::Ptr;
+    // The context owns the QRhiTexture and tracks how many wrappers reference
+    // it. The context clears both pointers when it releases the texture, so a
+    // wrapper that outlives the context has nothing left to do.
+    QSSGRhiContextPrivate *m_rhiCtxD = nullptr;
+    QRhiTexture *m_texture = nullptr;
+};
 
 class QSSGRhiRenderableTextureV2
 {
-    enum class Private { Initialize };
 public:
-    QSSGRhiRenderableTextureV2(const std::shared_ptr<QSSGUserRenderPassManager> &manager, Private)
-        : m_manager(manager)
-    {
-    }
-    ~QSSGRhiRenderableTextureV2();
+    QSSGRhiRenderableTextureV2() = default;
+    ~QSSGRhiRenderableTextureV2() = default;
 
-    void setDescription(QRhi *rhi, QRhiTextureRenderTargetDescription rtDesc, QRhiTextureRenderTarget::Flags = {});
+    void setDescription(QSSGRhiContext &rhiCtx, QRhiTextureRenderTargetDescription rtDesc, QRhiTextureRenderTarget::Flags = {});
 
     void setName(const QByteArray &name) { rtName = name; }
     const QByteArray &getName() const { return rtName; }
 
-    const QSSGManagedRhiTexturePtr &getDepthTexture() const { return depthTexture; }
+    // Invalid when the render target has no depth texture.
+    const QSSGManagedRhiTexture &getDepthTexture() const { return depthTexture; }
     const std::unique_ptr<QRhiRenderBuffer> &getDepthStencil() const { return depthStencil; }
     const std::unique_ptr<QRhiRenderPassDescriptor> &getRenderPassDescriptor() const { return rpDesc; }
     const std::unique_ptr<QRhiTextureRenderTarget> &getRenderTarget() const { return rt; }
 
     size_t colorAttachmentCount() const { return textures.size(); }
-    const QSSGManagedRhiTexturePtr &getColorTexture(int index) const { return textures[index]; }
+    const QSSGManagedRhiTexture &getColorTexture(int index) const { return textures[index]; }
 
     bool isValid() const { return (textures.size() > 0) && rt && rpDesc; }
-
-    void finialize(QRhi *rhi);
 
     void resetRenderTarget();
     void reset();
@@ -812,11 +806,9 @@ private:
 
     using DirtyT = std::underlying_type_t<Dirty>;
 
-    std::shared_ptr<QSSGUserRenderPassManager> m_manager;
-
-    QVarLengthArray<QSSGManagedRhiTexturePtr, 4> textures {};
+    QVarLengthArray<QSSGManagedRhiTexture, 4> textures {};
     std::unique_ptr<QRhiRenderBuffer> depthStencil;
-    QSSGManagedRhiTexturePtr depthTexture; // either depthStencil or depthTexture are valid, never both
+    QSSGManagedRhiTexture depthTexture; // either depthStencil or depthTexture are valid, never both
 
     std::unique_ptr<QRhiRenderPassDescriptor> rpDesc;
     std::unique_ptr<QRhiTextureRenderTarget> rt;
@@ -1216,6 +1208,18 @@ public:
     void registerMesh(QSSGRenderMesh *mesh);
     void releaseMesh(QSSGRenderMesh *mesh);
 
+    QSSGManagedRhiTexture create(QRhiTexture *texture);
+
+    // Textures referenced through QSSGManagedRhiTexture wrappers, e.g. the
+    // attachments of the user render passes. The context owns these textures
+    // and deletes them once the last wrapper is gone, using deleteLater() so a
+    // texture is never released while the frame that dropped it is still
+    // being recorded.
+    void registerManagedTexture(QSSGManagedRhiTexture *wrapper);
+    void unregisterManagedTexture(QSSGManagedRhiTexture *wrapper);
+    void relocateManagedTexture(QSSGManagedRhiTexture *from, QSSGManagedRhiTexture *to);
+    void invalidateManagedTextures();
+
     QRhiShaderResourceBindings *srb(const QSSGRhiShaderResourceBindingList &bindings);
     void releaseCachedSrb(QSSGRhiShaderResourceBindingList &bindings);
 
@@ -1284,6 +1288,13 @@ public:
     QList<quint8> m_autoLodLevelOfInstance;
     QHash<const QSSGRenderGraphObject *, QSSGRhiParticleData> m_particleData;
     QSSGRhiContextStats m_stats;
+
+    QHash<QRhiTexture *, size_t> m_managedTextureRefs;
+    QSet<QSSGManagedRhiTexture *> m_managedTextureWrappers;
+
+private:
+    void refManagedTexture(QRhiTexture *texture);
+    [[nodiscard]] bool derefManagedTexture(QRhiTexture *texture);
 };
 
 inline bool operator==(const QSSGRhiDrawCallDataKey &a, const QSSGRhiDrawCallDataKey &b) noexcept

@@ -7,6 +7,7 @@
 
 #include "graphobjects/qssgrenderskymaterial_p.h"
 
+#include <QtCore/qthread.h>
 #include <QtCore/qvariant.h>
 #include <QtGui/private/qrhi_p.h>
 
@@ -15,7 +16,6 @@
 #include <QtQuick3DUtils/private/qssgassert_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderableimage_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrendermesh_p.h>
-#include <QtQuick3DRuntimeRender/private/qssguserrenderpassmanager_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 #include <QtQuick3DUtils/private/qssgutils_p.h>
@@ -1201,6 +1201,7 @@ QSSGRhiContext::~QSSGRhiContext()
 {
     Q_D(QSSGRhiContext);
     d->releaseCachedResources();
+    d->invalidateManagedTextures();
 
     qDeleteAll(d->m_textures);
     qDeleteAll(d->m_meshes);
@@ -1507,6 +1508,91 @@ void QSSGRhiContextPrivate::registerMesh(QSSGRenderMesh *mesh)
     m_meshes.insert(mesh);
 }
 
+void QSSGRhiContextPrivate::refManagedTexture(QRhiTexture *texture)
+{
+    auto it = m_managedTextureRefs.find(texture);
+    if (it != m_managedTextureRefs.end())
+        it.value() += 1;
+    else
+        m_managedTextureRefs.insert(texture, 1);
+}
+
+// Returns false if the texture was not tracked.
+bool QSSGRhiContextPrivate::derefManagedTexture(QRhiTexture *texture)
+{
+    auto it = m_managedTextureRefs.find(texture);
+    if (it == m_managedTextureRefs.end())
+        return false;
+
+    if (it.value() > 1) {
+        it.value() -= 1;
+    } else {
+        m_managedTextureRefs.erase(it);
+        // The frame being recorded may still reference the texture, so
+        // deleteLater() keeps it alive until that frame is submitted.
+        texture->deleteLater();
+    }
+
+    return true;
+}
+
+void QSSGRhiContextPrivate::registerManagedTexture(QSSGManagedRhiTexture *wrapper)
+{
+    QSSG_ASSERT(wrapper != nullptr, return);
+    QSSG_CHECK_X(QThread::currentThread() == m_rhi->thread(), "Managed texture referenced off the render thread");
+
+    // An invalid wrapper has nothing to track.
+    if (!wrapper->m_texture)
+        return;
+
+    if (!m_managedTextureWrappers.contains(wrapper)) {
+        refManagedTexture(wrapper->m_texture);
+        m_managedTextureWrappers.insert(wrapper);
+    }
+}
+
+void QSSGRhiContextPrivate::unregisterManagedTexture(QSSGManagedRhiTexture *wrapper)
+{
+    QSSG_ASSERT(wrapper != nullptr, return);
+    QSSG_CHECK_X(QThread::currentThread() == m_rhi->thread(), "Managed texture referenced off the render thread");
+
+    if (m_managedTextureWrappers.remove(wrapper)) {
+        if (!derefManagedTexture(wrapper->m_texture))
+            qWarning("QSSGRhiContext: Releasing a managed texture that was not tracked, possible resource leak.");
+    }
+}
+
+// A wrapper was moved; the reference it holds is unchanged, only its address is.
+void QSSGRhiContextPrivate::relocateManagedTexture(QSSGManagedRhiTexture *from, QSSGManagedRhiTexture *to)
+{
+    QSSG_ASSERT(from != nullptr && to != nullptr, return);
+    QSSG_CHECK_X(QThread::currentThread() == m_rhi->thread(), "Managed texture referenced off the render thread");
+
+    if (m_managedTextureWrappers.remove(from))
+        m_managedTextureWrappers.insert(to);
+}
+
+// Releases every managed texture and detaches the wrappers that still
+// reference them. Wrappers that outlive the context, e.g. one in a backend
+// node that was never released, become invalid instead of dangling.
+void QSSGRhiContextPrivate::invalidateManagedTextures()
+{
+    // invalidate() calls back into unregisterManagedTexture(), so iterate over a copy.
+    const auto wrappers = m_managedTextureWrappers;
+    for (auto *wrapper : wrappers)
+        wrapper->invalidate();
+
+    Q_ASSERT(m_managedTextureWrappers.isEmpty());
+
+    if (!m_managedTextureRefs.isEmpty()) {
+        qWarning() << "QSSGRhiContext: There are still" << m_managedTextureRefs.size()
+                   << "tracked managed textures without a wrapper. This indicates a resource leak.";
+        const auto textures = m_managedTextureRefs.keys();
+        qDeleteAll(textures);
+        m_managedTextureRefs.clear();
+    }
+}
+
 void QSSGRhiContextPrivate::releaseMesh(QSSGRenderMesh *mesh)
 {
     if (mesh) {
@@ -1521,6 +1607,11 @@ void QSSGRhiContextPrivate::releaseMesh(QSSGRenderMesh *mesh)
     }
     m_meshes.remove(mesh);
     delete mesh;
+}
+
+QSSGManagedRhiTexture QSSGRhiContextPrivate::create(QRhiTexture *texture)
+{
+    return QSSGManagedRhiTexture{ *this, texture, QSSGManagedRhiTexture::Private::Initialize };
 }
 
 void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGRenderModel *model)
@@ -2093,38 +2184,34 @@ QRhiCommandBuffer::BeginPassFlags QSSGRhiContext::commonPassFlags() const
     return {};
 }
 
-QSSGRhiRenderableTextureV2::~QSSGRhiRenderableTextureV2()
-{
-    for (auto &tex : textures)
-        tex->invalidate();
-}
-
 /*!
     \internal
 
-    \fn void QSSGRhiRenderableTextureV2::setDescription(QRhi *rhi, QRhiTextureRenderTargetDescription rtDesc)
+    \fn void QSSGRhiRenderableTextureV2::setDescription(QSSGRhiContext &rhiCtx, QRhiTextureRenderTargetDescription rtDesc, QRhiTextureRenderTarget::Flags flags)
 
-    Takes ownership of the textures in \a rtDesc and creates a render target.
-    Once set the textures should be assume owned by this object references to
-    individual textures can be gotten via the textures() method.
+    Hands the textures in \a rtDesc over to \a rhiCtx, which owns them from
+    now on, and creates a render target. References to the individual
+    textures can be gotten via getColorTexture() and getDepthTexture().
  */
-void QSSGRhiRenderableTextureV2::setDescription(QRhi *rhi, QRhiTextureRenderTargetDescription rtDesc, QRhiTextureRenderTarget::Flags flags)
+void QSSGRhiRenderableTextureV2::setDescription(QSSGRhiContext &rhiCtx, QRhiTextureRenderTargetDescription rtDesc, QRhiTextureRenderTarget::Flags flags)
 {
+    QRhi *rhi = rhiCtx.rhi();
     Q_ASSERT(rhi);
+    auto *rhiCtxD = QSSGRhiContextPrivate::get(&rhiCtx);
 
     textures.clear();
     const size_t colorAttachmentCount = rtDesc.colorAttachmentCount();
     for (size_t i = 0; i < colorAttachmentCount; ++i)
-        textures.push_back(std::make_unique<QSSGManagedRhiTexture>(m_manager, rtDesc.colorAttachmentAt(i)->texture(), QSSGManagedRhiTexture::Private::Initialize));
+        textures.push_back(rhiCtxD->create(rtDesc.colorAttachmentAt(i)->texture()));
 
     if (rtDesc.depthTexture()) {
-        depthTexture = std::make_unique<QSSGManagedRhiTexture>(m_manager, rtDesc.depthTexture(), QSSGManagedRhiTexture::Private::Initialize);
+        depthTexture = rhiCtxD->create(rtDesc.depthTexture());
         depthStencil.reset();
     } else if (rtDesc.depthStencilBuffer()) {
         depthStencil.reset(rtDesc.depthStencilBuffer());
-        depthTexture.reset();
+        depthTexture.invalidate();
     } else {
-        depthTexture.reset();
+        depthTexture.invalidate();
         depthStencil = nullptr;
     }
 
@@ -2155,40 +2242,27 @@ void QSSGRhiRenderableTextureV2::reset()
 
     resetRenderTarget();
 
+    // Drops the references this render target holds to its textures. The
+    // context releases a texture once its last reference is gone.
     textures.clear();
 
     depthStencil = nullptr;
-    depthTexture.reset();
+    depthTexture.invalidate();
 }
 
-// Called by the manager when it's being destroyed and since it owns the resource
-// it will release them.
+// Called by the user render pass manager when the layer owning the render
+// target goes away. Drops the references this render target holds to the
+// textures; the context releases a texture once its last reference is gone.
 void QSSGRhiRenderableTextureV2::invalidate()
 {
-    // NOTE: This does not delete the texture wrappers, just releases the underlying QRhiTexture.
-    for (auto &tex : textures)
-        tex->invalidate();
-
-    if (depthTexture)
-        depthTexture->invalidate();
-
     reset();
 }
 
-QSSGManagedRhiTexture::QSSGManagedRhiTexture(const std::shared_ptr<QSSGUserRenderPassManager> &manager, QRhiTexture *texture, Private)
-    : m_manager(manager)
+QSSGManagedRhiTexture::QSSGManagedRhiTexture(QSSGRhiContextPrivate &rhiCtxD, QRhiTexture *texture, Private)
+    : m_rhiCtxD(&rhiCtxD)
     , m_texture(texture)
 {
-    Q_ASSERT(m_manager != nullptr);
-    m_manager->registerManagedTexture(this);
-}
-
-QSSGManagedRhiTexture::QSSGManagedRhiTexture(const std::shared_ptr<QSSGUserRenderPassManager> &manager, std::unique_ptr<QRhiTexture> texture)
-    : m_manager(manager)
-    , m_texture(std::move(texture))
-{
-    Q_ASSERT(m_manager != nullptr);
-    m_manager->registerManagedTexture(this);
+    m_rhiCtxD->registerManagedTexture(this);
 }
 
 QSSGManagedRhiTexture::~QSSGManagedRhiTexture()
@@ -2196,18 +2270,65 @@ QSSGManagedRhiTexture::~QSSGManagedRhiTexture()
     invalidate();
 }
 
+QSSGManagedRhiTexture::QSSGManagedRhiTexture(const QSSGManagedRhiTexture &other)
+{
+    if (other.isValid() && other.m_rhiCtxD) {
+        m_rhiCtxD = other.m_rhiCtxD;
+        m_texture = other.m_texture;
+        m_rhiCtxD->registerManagedTexture(this);
+    }
+}
+
+QSSGManagedRhiTexture &QSSGManagedRhiTexture::operator=(const QSSGManagedRhiTexture &other)
+{
+    if (this != &other) {
+        // The source keeps its reference, so dropping ours first cannot release
+        // the texture even when both reference the same one.
+        invalidate();
+        if (other.isValid() && other.m_rhiCtxD) {
+            m_rhiCtxD = other.m_rhiCtxD;
+            m_texture = other.m_texture;
+            m_rhiCtxD->registerManagedTexture(this);
+        }
+    }
+    return *this;
+}
+
+QSSGManagedRhiTexture::QSSGManagedRhiTexture(QSSGManagedRhiTexture &&other) noexcept
+    : m_rhiCtxD(std::exchange(other.m_rhiCtxD, nullptr))
+    , m_texture(std::exchange(other.m_texture, nullptr))
+{
+    // The context tracks wrappers by address, so tell it the reference moved.
+    if (m_rhiCtxD)
+        m_rhiCtxD->relocateManagedTexture(&other, this);
+}
+
+QSSGManagedRhiTexture &QSSGManagedRhiTexture::operator=(QSSGManagedRhiTexture &&other) noexcept
+{
+    if (this != &other) {
+        invalidate();
+        m_rhiCtxD = std::exchange(other.m_rhiCtxD, nullptr);
+        m_texture = std::exchange(other.m_texture, nullptr);
+        if (m_rhiCtxD)
+            m_rhiCtxD->relocateManagedTexture(&other, this);
+    }
+    return *this;
+}
+
+// Drops this wrapper's reference to the texture and detaches it from the
+// context. The wrapper never deletes the texture itself; the context does that
+// once the last reference is gone.
 void QSSGManagedRhiTexture::invalidate()
 {
-    if (m_manager)
-        m_manager->unregisterManagedTexture(this);
-
-    if (Q_UNLIKELY(!m_manager && m_texture)) {
-        qWarning("QSSGManagedRhiTexture: No manager for tracked resource!");
-        delete m_texture.release();
+    if (m_rhiCtxD) {
+        m_rhiCtxD->unregisterManagedTexture(this);
+        m_rhiCtxD = nullptr;
+    } else if (Q_UNLIKELY(m_texture)) {
+        qWarning("QSSGManagedRhiTexture: No context for tracked resource!");
+        delete m_texture;
     }
 
-    // Under normal circumstances, the manager is responsible for deleting the texture.
-    (void)m_texture.release();
+    m_texture = nullptr;
 }
 
 QT_END_NAMESPACE

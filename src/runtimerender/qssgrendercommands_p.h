@@ -297,8 +297,9 @@ public:
     {
     }
 
-    const QSSGManagedRhiTexturePtr &texture() const { return m_tex; }
-    void setTexture(const QSSGManagedRhiTexturePtr &tex) { m_tex = QSSGManagedRhiTexture::make_copy(tex); }
+    // Invalid until a pass has allocated the texture.
+    const QSSGManagedRhiTexture &texture() const { return m_tex; }
+    void setTexture(const QSSGManagedRhiTexture &tex) { m_tex = tex; }
 
     QSSGRenderTextureFormat format() const
     {
@@ -318,7 +319,7 @@ public:
 private:
     Q_DISABLE_COPY_MOVE(QSSGAllocateTexture)
 
-    QSSGManagedRhiTexturePtr m_tex;
+    QSSGManagedRhiTexture m_tex;
     QSSGRenderTextureFormat m_format = QSSGRenderTextureFormat::RGBA8;
 };
 

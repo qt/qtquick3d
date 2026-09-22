@@ -120,13 +120,12 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
 
     if (res && res->isValid()) {
         if (attachment == AttachmentSelector::DepthAttachment) {
-            if (const auto &depth = res->getDepthTexture())
-                result.texture = depth->texture().get();
+            result.texture = res->getDepthTexture().texture();
             result.buffer = res->getDepthStencil().get();
         } else {
             if (const qsizetype attachmentCount = res->colorAttachmentCount(); attachmentCount > qsizetype(attachmentSelector)) {
                 // Get the selected attachment
-                result.texture = res->getColorTexture(attachmentSelector)->texture().get();
+                result.texture = res->getColorTexture(attachmentSelector).texture();
                 result.buffer = res->getDepthStencil().get();
             } else {
                 qWarning() << "Requested attachment" << attachmentSelector << "but user pass only has" << attachmentCount << "attachments.";

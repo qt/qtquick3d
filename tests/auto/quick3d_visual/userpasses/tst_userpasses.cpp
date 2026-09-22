@@ -11,6 +11,10 @@
 #include <QtQuick3D/private/qquick3dviewport_p.h>
 #include <QtQuick3D/private/qquick3drenderpass_p.h>
 #include <QtQuick3D/private/qquick3dobject_p.h>
+#include <QtQuick3D/private/qquick3dshaderutils_p.h>
+#include <QtQuick3D/private/qquick3dscenemanager_p.h>
+#include <ssg/qssgrendercontextcore.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhicontext_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderuserpass_p.h>
 #include <QtQuick3DRuntimeRender/private/qssguserrenderpassmanager_p.h>
 #include <QtQuick3DHelpers/private/qquick3drenderoutputprovider_p.h>
@@ -73,6 +77,9 @@ private slots:
     void testUserPassDepthTextureSwitchSource();
     void userPassDepthTextureWithDepthStencilDoesNotCrash();
     void renderPassTextureFollowsScene();
+    void renderPassTextureReleasedOnRenderThread();
+    void renderPassTextureSharedBetweenViews();
+    void renderPassTextureReleasedOnResize();
 
 private:
     // Helper function to check if an image contains a specific color (with lighting effects)
@@ -81,6 +88,9 @@ private:
     bool imageContainsDominantColor(const QImage &image, const QColor &color, int minValue = 100);
     // Helper to check if image is not all black (something rendered)
     bool imageHasNonBlackPixels(const QImage &image);
+
+    static const QSSGRhiContextPrivate *rhiContextPrivate(QQuickWindow *window);
+    QImage renderFrames(QQuickView *view, int count);
 };
 
 void tst_UserPasses::initTestCase()
@@ -1927,7 +1937,9 @@ void tst_UserPasses::renderPassTextureFollowsScene()
     // the application keeps the QML object alive, and deleting that object
     // afterwards has nothing left to release.
     QTest::failOnWarning(QRegularExpression(QStringLiteral("resource leak")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("No context for tracked resource")));
     QTest::failOnWarning(QRegularExpression(QStringLiteral("not tracked")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("off the render thread")));
 
     // The format is left unset on purpose; the attachments must still get a
     // texture to render into.
@@ -1952,7 +1964,7 @@ void tst_UserPasses::renderPassTextureFollowsScene()
     QVERIFY(!result.isNull());
     QVERIFY(imageContainsDominantColor(result, Qt::red));
     QVERIFY(texture->command());
-    QVERIFY(texture->command()->texture());
+    QVERIFY(texture->command()->texture().isValid());
 
     // Destroying the View3D removes the texture from its only scene, which
     // queues its backend node for release on the render thread.
@@ -1963,6 +1975,161 @@ void tst_UserPasses::renderPassTextureFollowsScene()
     // Destroying the window releases what is left, without warnings.
     view.reset();
     texture.reset();
+}
+
+void tst_UserPasses::renderPassTextureReleasedOnRenderThread()
+{
+    // Two views in one window, each rendering into a RenderPassTexture of its
+    // own. Destroying view A releases its texture through the backend node on
+    // the render thread while view B keeps rendering. Deleting the QML object
+    // afterwards happens on the GUI thread and must not touch the references
+    // the context keeps on the render thread.
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("resource leak")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("not tracked")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("off the render thread")));
+
+    auto textureA = std::make_unique<QQuick3DShaderUtilsRenderPassTexture>();
+    auto textureB = std::make_unique<QQuick3DShaderUtilsRenderPassTexture>();
+
+    QScopedPointer<QQuickView> view(new QQuickView);
+    view->setResizeMode(QQuickView::SizeRootObjectToView);
+    view->resize(QSize(400, 200));
+    view->setInitialProperties({ { QStringLiteral("externalTexture"), QVariant::fromValue(textureA.get()) },
+                                 { QStringLiteral("textureB"), QVariant::fromValue(textureB.get()) } });
+    view->setSource(testFileUrl(QLatin1String("renderpasstexture_shared.qml")));
+    view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY2(view->status() == QQuickView::Ready, qPrintable(view->errors().value(0).toString()));
+
+    QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    const int halfWidth = result.width() / 2;
+    QVERIFY(imageContainsDominantColor(result.copy(0, 0, halfWidth, result.height()), Qt::red));
+    QVERIFY(imageContainsDominantColor(result.copy(halfWidth, 0, halfWidth, result.height()), Qt::red));
+
+    const QSSGRhiContextPrivate *rhiCtxD = rhiContextPrivate(view.data());
+    QVERIFY(rhiCtxD);
+    QVERIFY(textureA->command() && textureB->command());
+    QRhiTexture *rhiTextureA = textureA->command()->texture().texture();
+    QVERIFY(rhiTextureA);
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 2);
+
+    // View B's syncs and frames release view A's scene, and with it the
+    // reference to texture A, while the QML object is still alive.
+    delete view->rootObject()->findChild<QQuick3DViewport *>("viewA");
+    renderFrames(view.data(), 3);
+    QVERIFY(!textureA->command());
+    QVERIFY(!rhiCtxD->m_managedTextureRefs.contains(rhiTextureA));
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 1);
+
+    textureA.reset();
+    result = renderFrames(view.data(), 2);
+    QVERIFY(imageContainsDominantColor(result.copy(halfWidth, 0, halfWidth, result.height()), Qt::red));
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 1);
+}
+
+const QSSGRhiContextPrivate *tst_UserPasses::rhiContextPrivate(QQuickWindow *window)
+{
+    const auto &rci = QQuick3DSceneManager::getOrSetWindowAttachment(*window)->rci();
+    return rci ? QSSGRhiContextPrivate::get(rci->rhiContext().get()) : nullptr;
+}
+
+// A View3D only renders when its scene changes, so move the cameras to make
+// every view render (and run its deferred cleanup) on each frame.
+QImage tst_UserPasses::renderFrames(QQuickView *view, int count)
+{
+    QImage result;
+    for (int i = 0; i < count; ++i) {
+        const auto cameras = view->rootObject()->findChildren<QObject *>(QStringLiteral("camera"));
+        for (QObject *camera : cameras)
+            camera->setProperty("z", camera->property("z").toFloat() + 0.01f);
+        result = grab(view);
+    }
+    return result;
+}
+
+void tst_UserPasses::renderPassTextureSharedBetweenViews()
+{
+    // Both views render into the same RenderPassTexture. The QRhiTexture is
+    // created by the layer that renders first and reused by the other, so two
+    // layers reference it. Destroying one view must not release the texture
+    // the other one still renders into.
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("resource leak")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("No context for tracked resource")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("not tracked")));
+
+    auto texture = std::make_unique<QQuick3DShaderUtilsRenderPassTexture>();
+    texture->setFormat(QQuick3DShaderUtilsRenderPassTexture::TextureFormat::RGBA8);
+
+    QScopedPointer<QQuickView> view(new QQuickView);
+    view->setResizeMode(QQuickView::SizeRootObjectToView);
+    view->resize(QSize(400, 200));
+    view->setInitialProperties({ { QStringLiteral("externalTexture"), QVariant::fromValue(texture.get()) } });
+    view->setSource(testFileUrl(QLatin1String("renderpasstexture_shared.qml")));
+    view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY2(view->status() == QQuickView::Ready, qPrintable(view->errors().value(0).toString()));
+
+    QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    const int halfWidth = result.width() / 2;
+    QVERIFY(imageContainsDominantColor(result.copy(0, 0, halfWidth, result.height()), Qt::red));
+    QVERIFY(imageContainsDominantColor(result.copy(halfWidth, 0, halfWidth, result.height()), Qt::red));
+
+    const QSSGRhiContextPrivate *rhiCtxD = rhiContextPrivate(view.data());
+    QVERIFY(rhiCtxD);
+    QRhiTexture *shared = texture->command()->texture().texture();
+    QVERIFY(shared);
+    // One texture, referenced by both render targets and the command.
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 1);
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.value(shared), size_t(3));
+
+    // The layer of the destroyed view is torn down during a later sync.
+    delete view->rootObject()->findChild<QQuick3DViewport *>("viewA");
+    result = renderFrames(view.data(), 3);
+
+    QCOMPARE(texture->command()->texture().texture(), shared);
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 1);
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.value(shared), size_t(2));
+    QVERIFY(imageContainsDominantColor(result.copy(halfWidth, 0, halfWidth, result.height()), Qt::red));
+}
+
+void tst_UserPasses::renderPassTextureReleasedOnResize()
+{
+    // Resizing rebuilds the render target with a new texture. The old one
+    // loses its last reference and must be released instead of leaking.
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("resource leak")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("not tracked")));
+
+    auto texture = std::make_unique<QQuick3DShaderUtilsRenderPassTexture>();
+    texture->setFormat(QQuick3DShaderUtilsRenderPassTexture::TextureFormat::RGBA8);
+
+    QScopedPointer<QQuickView> view(new QQuickView);
+    view->setResizeMode(QQuickView::SizeRootObjectToView);
+    view->resize(QSize(200, 200));
+    view->setInitialProperties({ { QStringLiteral("externalTexture"), QVariant::fromValue(texture.get()) } });
+    view->setSource(testFileUrl(QLatin1String("renderpasstexture_external.qml")));
+    view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY2(view->status() == QQuickView::Ready, qPrintable(view->errors().value(0).toString()));
+
+    QVERIFY(!grab(view.data()).isNull());
+    QVERIFY(texture->command()->texture().isValid());
+    const QSize initialSize = texture->command()->texture().texture()->pixelSize();
+
+    view->resize(QSize(300, 300));
+    const QImage result = renderFrames(view.data(), 3);
+    QVERIFY(imageContainsDominantColor(result, Qt::red));
+
+    QRhiTexture *resized = texture->command()->texture().texture();
+    QVERIFY(resized);
+    QVERIFY(resized->pixelSize() != initialSize);
+
+    const QSSGRhiContextPrivate *rhiCtxD = rhiContextPrivate(view.data());
+    QVERIFY(rhiCtxD);
+    // Only the new texture is left, referenced by the render target and the command.
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.size(), 1);
+    QCOMPARE(rhiCtxD->m_managedTextureRefs.value(resized), size_t(2));
 }
 
 QTEST_MAIN(tst_UserPasses)
