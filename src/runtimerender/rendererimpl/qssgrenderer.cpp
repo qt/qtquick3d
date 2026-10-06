@@ -201,6 +201,12 @@ static void cleanupResourcesImpl(const QSSGRenderContextInterface &rci, const Co
         return;
 
     const auto &bufferManager = rci.bufferManager();
+    auto *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
+
+    // The draw call data of the destroyed models, materials and extensions is
+    // collected and released in one go below, rather than with one pass over all
+    // the draw call data per resource.
+    QSSGDrawCallDataOwners drawCallDataOwners;
 
     for (const auto &resource : resources) {
         if (resource->type == QSSGRenderGraphObject::Type::Geometry) {
@@ -208,14 +214,14 @@ static void cleanupResourcesImpl(const QSSGRenderContextInterface &rci, const Co
             bufferManager->releaseGeometry(geometry);
         } else if (resource->type == QSSGRenderGraphObject::Type::Model) {
             auto model = static_cast<QSSGRenderModel*>(resource);
-            QSSGRhiContextPrivate::get(rhiCtx.get())->cleanupDrawCallData(model);
-            QSSGRhiContextPrivate::get(rhiCtx.get())->releaseModelInstanceData(model);
+            drawCallDataOwners.models.insert(model);
+            rhiCtxD->releaseModelInstanceData(model);
             delete model->particleBuffer;
+            model->particleBuffer = nullptr;
         } else if (QSSGRenderGraphObject::isMaterial(resource->type)) {
-            QSSGRhiContextPrivate::get(rhiCtx.get())->cleanupDrawCallDataForResource(resource);
+            drawCallDataOwners.resources.insert(resource);
         } else if (resource->type == QSSGRenderGraphObject::Type::SkyMaterial) {
             auto *skyMaterial = static_cast<QSSGRenderSkyMaterial *>(resource);
-            auto *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
             rhiCtxD->cleanupDrawCallDataForSkyMaterial(skyMaterial);
         } else if (resource->type == QSSGRenderGraphObject::Type::TextureData || resource->type == QSSGRenderGraphObject::Type::Skin) {
             static_assert(std::is_base_of_v<QSSGRenderTextureData, QSSGRenderSkin>, "QSSGRenderSkin is expected to be a QSSGRenderTextureData type!");
@@ -225,9 +231,8 @@ static void cleanupResourcesImpl(const QSSGRenderContextInterface &rci, const Co
             auto *rext = static_cast<QSSGRenderExtension *>(resource);
             bufferManager->releaseExtensionResult(*rext);
             // Extensions can create draw call data keyed on themselves.
-            QSSGRhiContextPrivate::get(rhiCtx.get())->cleanupDrawCallDataForCid(resource);
+            drawCallDataOwners.cids.insert(resource);
         } else if (resource->type == QSSGRenderGraphObject::Type::ModelInstance) {
-            auto *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
             auto *table = static_cast<QSSGRenderInstanceTable *>(resource);
             rhiCtxD->releaseInstanceBuffer(table);
         } else if (resource->type == QSSGRenderGraphObject::Type::Item2D) {
@@ -247,9 +252,15 @@ static void cleanupResourcesImpl(const QSSGRenderContextInterface &rci, const Co
         }
 
         // ### There might be more types that need to be supported
-
-        delete resource;
     }
+
+    // Done before deleting the resources, since their addresses are part of the keys
+    // and must not be reused by a new allocation while the draw call data is still
+    // being looked up.
+    rhiCtxD->cleanupDrawCallData(drawCallDataOwners);
+
+    for (const auto &resource : resources)
+        delete resource;
 }
 
 void QSSGRenderer::cleanupResources(QList<QSSGRenderGraphObject *> &resources)

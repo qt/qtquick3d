@@ -723,6 +723,19 @@ inline size_t qHash(const QSSGRhiShaderResourceBindingList &bl, size_t seed) Q_D
     return bl.h ^ seed;
 }
 
+// The owners whose draw call data is released in one go by
+// QSSGRhiContextPrivate::cleanupDrawCallData(). Batching the owners that go away
+// together, e.g. all the resources destroyed in a frame or all the passes of a
+// layer, keeps the cost at a single pass over the draw call data.
+struct QSSGDrawCallDataOwners
+{
+    QSet<const void *> models;
+    QSet<const void *> resources;
+    QSet<const void *> cids;
+
+    bool isEmpty() const { return models.isEmpty() && resources.isEmpty() && cids.isEmpty(); }
+};
+
 struct QSSGRhiDrawCallData
 {
     QRhiBuffer *ubuf = nullptr; // owned
@@ -1252,6 +1265,7 @@ public:
 
     QSSGRhiDrawCallData &drawCallData(const QSSGRhiDrawCallDataKey &key);
     void releaseDrawCallData(QSSGRhiDrawCallData &dcd);
+    void cleanupDrawCallData(const QSSGDrawCallDataOwners &owners);
     void cleanupDrawCallData(const QSSGRenderModel *model);
     // The data of the automatic per-instance LOD that layer did not use in the frame, as the
     // model got a mesh without levels of detail, was hidden or removed from the layer.

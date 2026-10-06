@@ -1644,6 +1644,28 @@ QSSGManagedRhiTexture QSSGRhiContextPrivate::create(QRhiTexture *texture)
     return QSSGManagedRhiTexture{ *this, texture, QSSGManagedRhiTexture::Private::Initialize };
 }
 
+void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGDrawCallDataOwners &owners)
+{
+    if (owners.isEmpty())
+        return;
+
+    const bool hasModels = !owners.models.isEmpty();
+    const bool hasResources = !owners.resources.isEmpty();
+    const bool hasCids = !owners.cids.isEmpty();
+    auto it = m_drawCallData.begin();
+    while (it != m_drawCallData.end()) {
+        const QSSGRhiDrawCallDataKey &key = it.key();
+        if ((hasCids && owners.cids.contains(key.cid))
+                || (hasModels && owners.models.contains(key.model))
+                || (hasResources && owners.resources.contains(key.resource))) {
+            releaseDrawCallData(*it);
+            it = m_drawCallData.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGRenderModel *model)
 {
     // Find all QSSGRhiUniformBufferSet that reference model
