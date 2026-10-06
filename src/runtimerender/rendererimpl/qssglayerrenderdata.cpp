@@ -2518,6 +2518,7 @@ void QSSGLayerRenderData::prepareForRender()
     QSSG_ASSERT_X(layerPrepResult.isNull(), "Prep-result was not reset for render!", layerPrepResult = {});
 
     QRect theViewport(renderer->viewport());
+    const auto &rhiCtx = renderer->contextInterface()->rhiContext();
 
     // NOTE: The renderer won't change in practice (after being set the first time), but just update
     // it anyways.
@@ -2529,11 +2530,18 @@ void QSSGLayerRenderData::prepareForRender()
     ps.viewport = { float(theViewport.x()), float(theViewport.y()), float(theViewport.width()), float(theViewport.height()), 0.0f, 1.0f };
     if (layer.scissorRect.isValid()) {
         ps.flags |= QSSGRhiGraphicsPipelineState::Flag::UsesScissor;
-        ps.scissor = { layer.scissorRect.x(),
-                       theViewport.height() - (layer.scissorRect.y() + layer.scissorRect.height()),
+        ps.scissor = { theViewport.x() + layer.scissorRect.x(),
+                       theViewport.y() + theViewport.height() - (layer.scissorRect.y() + layer.scissorRect.height()),
                        layer.scissorRect.width(),
                        layer.scissorRect.height() };
     }
+
+    // calculate viewport origin
+    auto *rt = rhiCtx->renderTarget();
+    if (!rt || renderer->contextInterface()->rhi()->isYUpInFramebuffer())
+        m_viewportOrigin = QVector2D(theViewport.x(), theViewport.y());
+    else
+        m_viewportOrigin = QVector2D(theViewport.x(), rt->pixelSize().height() - theViewport.y() - theViewport.height());
 
     ps.depthFunc = QRhiGraphicsPipeline::LessOrEqual;
     ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::BlendEnabled, false);
@@ -2574,7 +2582,6 @@ void QSSGLayerRenderData::prepareForRender()
             requiresMotionVectorTexture = true;
     }
 
-    const auto &rhiCtx = renderer->contextInterface()->rhiContext();
     orderIndependentTransparencyEnabled = (layer.oitMethod != QSSGRenderLayer::OITMethod::None);
     if (layer.oitMethod == QSSGRenderLayer::OITMethod::WeightedBlended) {
         orderIndependentTransparencyEnabled = rhiCtx->rhi()->isFeatureSupported(QRhi::PerRenderTargetBlending);

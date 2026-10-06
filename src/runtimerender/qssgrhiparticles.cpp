@@ -203,6 +203,10 @@ void QSSGParticleRenderer::updateUniformsForParticles(const QSSGLayerRenderData 
         shaders.setUniform(ubufData, "qt_listNodeCount", &listNodeCount, sizeof(int), &cui.listNodeCount);
         int viewSize[2] = {inData.layerPrepResult.textureDimensions().width(), inData.layerPrepResult.textureDimensions().height()};
         shaders.setUniform(ubufData, "qt_viewSize", viewSize, sizeof(int) * 2, &cui.viewSize);
+        QVector2D vpOrigin;
+        if (inData.m_currentOrigin == QSSGLayerRenderData::WindowOrigin)
+            vpOrigin = inData.m_viewportOrigin;
+        shaders.setUniform(ubufData, "qt_viewportOrigin", &vpOrigin, sizeof(float) * 2, &cui.viewportOrigin);
         int samples = rhiCtx->mainPassSampleCount();
         shaders.setUniform(ubufData, "qt_samples", &samples, sizeof(int), &cui.samples);
     }
@@ -863,6 +867,7 @@ QSSGRhiShaderPipelinePtr QSSGParticleRenderer::generateRhiShaderPipeline(QSSGRen
     } else if (oit == (int)QSSGRenderLayer::OITMethod::LinkedList) {
         common.addUniform("qt_viewSize", "ivec2");
         common.addUniform("qt_ABufImageWidth", "uint");
+        common.addUniform("qt_viewportOrigin", "vec2");
         common.addUniform("qt_listNodeCount", "uint");
 #ifdef QSSG_OIT_USE_BUFFERS
         common.addUniform("qt_samples", "uint");

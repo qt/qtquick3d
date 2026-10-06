@@ -111,6 +111,7 @@ layout(std140, binding = 0) uniform buf {
     uint qt_samples;
     uint pad;
     ivec2 qt_viewSize;
+    ivec2 qt_viewportOrigin;
 } ubuf;
 
 bool compareNodes(const uvec2 a, const uvec2 b)
@@ -142,9 +143,9 @@ void main()
     uint fragments = 0;  // The number of fragments for this sample.
 
 #if QSHADER_VIEW_COUNT >= 2
-    ivec2 coord = ivec2(gl_FragCoord.x, gl_FragCoord.y + v_viewIndex * ubuf.qt_viewSize.y);
+    ivec2 coord = ivec2(gl_FragCoord.xy) - ubuf.qt_viewportOrigin + ivec2(0, v_viewIndex * ubuf.qt_viewSize.y);
 #else
-    ivec2 coord = ivec2(gl_FragCoord.x, gl_FragCoord.y);
+    ivec2 coord = ivec2(gl_FragCoord.xy) - ubuf.qt_viewportOrigin;
 #endif
 #ifdef QSSG_MULTISAMPLE
     coord.x += gl_SampleID * ubuf.qt_viewSize.x;

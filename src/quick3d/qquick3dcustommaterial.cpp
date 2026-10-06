@@ -1090,7 +1090,7 @@ QT_BEGIN_NAMESPACE
     \li vec3 \c VIEW_VECTOR - Points towards the camera. This is
     effectively the \c{CAMERA_POSITION - VAR_WORLD_POSITION} vector normalized.
 
-    \li vec4 \c FRAGCOORD - Contains the window-relative coordinates of the
+    \li vec4 \c FRAGCOORD - Contains the View3D-relative coordinates of the
     current fragment.
 
     \li float \c FRAMEBUFFER_Y_UP - The value is \c 1 when the Y axis points up
@@ -1832,6 +1832,8 @@ static void setCustomMaterialFlagsFromShader(QSSGRenderCustomMaterial *material,
         material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::ScreenTexture, true);
         material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::ScreenMipTexture, true);
     }
+    if (meta.flags.testFlag(QSSGCustomShaderMetaData::UsesFragcoord))
+        material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::Fragcoord, true);
 
     // vertex only
     if (meta.flags.testFlag(QSSGCustomShaderMetaData::OverridesPosition))

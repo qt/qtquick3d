@@ -937,6 +937,7 @@ static void generateFragmentShader(QSSGStageGeneratorBase &fragmentShader,
     const PassRequirmentsState passRequirmentState(inKey, keyProps, featureSet, samplerState, shaderAugmentation);
 
     const bool hasCustomVert = materialAdapter->hasCustomShaderSnippet(QSSGShaderCache::ShaderType::Vertex);
+    const bool usesFragcoord = materialAdapter->usesFragcoord();
 
     const int viewCount = featureSet.isSet(QSSGShaderFeatures::Feature::DisableMultiView)
         ? 1 : keyProps.m_viewCount.getValue(inKey);
@@ -1007,7 +1008,8 @@ static void generateFragmentShader(QSSGStageGeneratorBase &fragmentShader,
 
     if (passRequirmentState.passType == PassRequirmentsState::PerspectiveShadow)
         vertexShader.generateShadowWorldPosition(inKey);
-
+    if (usesFragcoord || passRequirmentState.hasSSAOMap)
+        fragmentShader.addUniform("qt_viewportOrigin", "vec2");
 
     if (hasCustomFrag && materialAdapter->isUnshaded()) {
         // Unlike the depth texture pass, the normal texture pass needs to
@@ -2097,6 +2099,7 @@ static void generateFragmentShader(QSSGStageGeneratorBase &fragmentShader,
             fragmentShader.addUniform("qt_listNodeCount", "uint");
             fragmentShader.addUniform("qt_ABufImageWidth", "uint");
             fragmentShader.addUniform("qt_viewSize", "ivec2");
+            fragmentShader.addUniform("qt_viewportOrigin", "vec2");
             if (passRequirmentState.oitMSAA)
                 fragmentShader.addDefinition("QSSG_MULTISAMPLE", "1");
 #ifdef QSSG_OIT_USE_BUFFERS
@@ -2359,6 +2362,12 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
     bool usesModelViewProjectionMatrix = false;
     bool usesNormalMatrix = false;
     bool usesParentMatrix = false;
+    QVector2D vpOrigin = {0, 0};
+
+    if (inRenderProperties.m_currentOrigin == QSSGLayerRenderData::WindowOrigin)
+        vpOrigin = inRenderProperties.m_viewportOrigin;
+
+    shaders.setUniform(ubufData, "qt_viewportOrigin", &vpOrigin, sizeof(float) * 2, &cui.viewportOrigin);
 
     if (inMaterial.type == QSSGRenderGraphObject::Type::CustomMaterial) {
         const auto *customMaterial = static_cast<const QSSGRenderCustomMaterial *>(&inMaterial);

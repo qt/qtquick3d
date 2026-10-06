@@ -2000,6 +2000,7 @@ void RenderHelpers::rhiRenderShadowMap(QSSGRhiContext *rhiCtx,
             // reset pipeline (This part is necessary, but not ideal)
             ps = layerData.getPipelineState();
             ps.flags |= { QSSGRhiGraphicsPipelineState::Flag::DepthTestEnabled, QSSGRhiGraphicsPipelineState::Flag::DepthWriteEnabled };
+            ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor, false);
             ps.depthBias = 2;
             ps.slopeScaledDepthBias = 1.5f;
 
@@ -2797,6 +2798,8 @@ void RenderHelpers::rhiRenderDepthPass(QSSGRhiContext *rhiCtx,
 
                 if (*needsSetViewport) {
                     cb->setViewport(pipelineState.viewport);
+                    if (pipelineState.flags & QSSGRhiGraphicsPipelineState::Flag::UsesScissor)
+                        cb->setScissor(pipelineState.scissor);
                     *needsSetViewport = false;
                 }
 
@@ -3074,8 +3077,10 @@ void RenderHelpers::rhiRenderNormalPass(QSSGRhiContext *rhiCtx,
             cb->setGraphicsPipeline(graphicsPipeline);
             cb->setShaderResources(srb);
 
-            if (needsSetViewport) {
+            if (*needsSetViewport) {
                 cb->setViewport(pipelineState.viewport);
+                if (pipelineState.flags & QSSGRhiGraphicsPipelineState::Flag::UsesScissor)
+                    cb->setScissor(pipelineState.scissor);
                 *needsSetViewport = false;
             }
 

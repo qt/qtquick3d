@@ -770,6 +770,8 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
 
     if (*needsSetViewport) {
         cb->setViewport(state.viewport);
+        if (state.flags & QSSGRhiGraphicsPipelineState::Flag::UsesScissor)
+            cb->setScissor(state.scissor);
         *needsSetViewport = false;
     }
 

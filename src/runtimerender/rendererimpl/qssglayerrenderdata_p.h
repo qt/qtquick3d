@@ -361,6 +361,15 @@ public:
         MAX_TEMPORAL_AA_LEVELS = 2,
     };
 
+    enum RenderPassOrigin
+    {
+        WindowOrigin,
+        FramebufferOrigin,
+    };
+
+    RenderPassOrigin m_currentOrigin = WindowOrigin;
+    QVector2D m_viewportOrigin;
+
     using InstanceTransforms = QSSGGlobalRenderNodeData::InstanceTransforms;
     using ModelViewProjections = QSSGRenderModelData::ModelViewProjections;
 

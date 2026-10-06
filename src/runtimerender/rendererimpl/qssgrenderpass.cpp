@@ -52,6 +52,32 @@ static inline QMatrix4x4 correctMVPForScissor(QRectF viewportRect, QRect scissor
                       0.0f, 0.0f, 0.0f, 1.0f);
 }
 
+static inline void adjustOriginForOffscreenRender(QSSGRhiGraphicsPipelineState &ps, QSSGLayerRenderData &data)
+{
+    // For offscreen render target we only take the viewport size.
+    const QRectF viewport = data.layerPrepResult.getViewport();
+    ps.viewport = QRhiViewport(0, 0, float(viewport.size().width()), float(viewport.size().height()));
+    if (ps.flags.testFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor)) {
+        const auto [x, y, w, h] = ps.scissor.scissor();
+        ps.scissor = QRhiScissor(x - int(viewport.x()), y - int(viewport.y()), w, h);
+    }
+    data.m_currentOrigin = QSSGLayerRenderData::FramebufferOrigin;
+}
+
+// Framebuffer-space origin of the current viewport, for shaders that index
+// view-sized images with gl_FragCoord.
+static inline QPoint currentViewportOrigin(const QSSGLayerRenderData &data)
+{
+    if (data.m_currentOrigin != QSSGLayerRenderData::WindowOrigin)
+        return {};
+    return data.m_viewportOrigin.toPoint();
+}
+
+static inline void endOffscreenRender(QSSGLayerRenderData &data)
+{
+    data.m_currentOrigin = QSSGLayerRenderData::WindowOrigin;
+}
+
 QSSGRenderPass::~QSSGRenderPass()
 {
 
@@ -94,6 +120,7 @@ void MotionVectorMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData
                   QSSGRhiGraphicsPipelineState::Flag::DepthWriteEnabled };
     ps.samples = 1;
     ps.viewCount = data.layer.viewCount;
+    adjustOriginForOffscreenRender(ps, data);
 
     for (int i = 0; i < MaxBuckets; ++i)
         motionVectorPassObjects[i].clear();
@@ -128,6 +155,7 @@ void MotionVectorMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData
             }
         }
     }
+    endOffscreenRender(data);
 }
 
 void MotionVectorMapPass::renderPass(QSSGRenderer &renderer)
@@ -194,6 +222,7 @@ void ShadowMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
         // Try reducing self-shadowing and artifacts.
         ps.depthBias = 2;
         ps.slopeScaledDepthBias = 1.5f;
+        ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor, false);
 
         if (!debugCamera) {
             debugCamera = std::make_unique<QSSGRenderCamera>(QSSGRenderGraphObject::Type::OrthographicCamera);
@@ -272,6 +301,9 @@ void ReflectionMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &
     ps.flags |= { QSSGRhiGraphicsPipelineState::Flag::DepthTestEnabled,
                   QSSGRhiGraphicsPipelineState::Flag::DepthWriteEnabled,
                   QSSGRhiGraphicsPipelineState::Flag::BlendEnabled };
+    ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor, false);
+    data.m_currentOrigin = QSSGLayerRenderData::FramebufferOrigin;
+    const auto cleanup = qScopeGuard([&data] { endOffscreenRender(data); });
 
     QSSG_ASSERT(data.reflectionProbesView.size() != 0, return);
 
@@ -455,9 +487,11 @@ void SSAOMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
     aoSettings = { data.layer.aoStrength, data.layer.aoDistance, data.layer.aoSoftness, data.layer.aoBias, data.layer.aoSamplerate, data.layer.aoDither };
 
     ps = data.getPipelineState();
+    ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor, false);
+    adjustOriginForOffscreenRender(ps, data);
     const auto &layerPrepResult = data.layerPrepResult;
     const bool ready = rhiAoTexture && rhiPrepareAoTexture(rhiCtx.get(), layerPrepResult.textureDimensions(), rhiAoTexture, data.layer.viewCount);
-
+    endOffscreenRender(data);
     if (Q_UNLIKELY(!ready))
         rhiAoTexture = nullptr;
 }
@@ -531,6 +565,7 @@ void DepthMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         ps.samples = 1;
         rhiDepthTexture = data.getRenderResult(QSSGRenderResult::Key::DepthTexture);
     }
+    adjustOriginForOffscreenRender(ps, data);
 
     if (Q_LIKELY(rhiDepthTexture && rhiPrepareDepthTexture(rhiCtx.get(), layerPrepResult.textureDimensions(), rhiDepthTexture, data.layer.viewCount, ps.samples))) {
         sortedOpaqueObjects = data.getSortedOpaqueRenderableObjects(*camera);
@@ -540,7 +575,7 @@ void DepthMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
                                     sortedOpaqueObjects, sortedTransparentObjects,
                                     ps.samples, data.layer.viewCount);
     }
-
+    endOffscreenRender(data);
     if (Q_UNLIKELY(!ready))
         rhiDepthTexture = nullptr;
 }
@@ -621,6 +656,8 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
     ps = data.getPipelineState();
     ps.samples = 1;
     ps.viewCount = 1;
+    adjustOriginForOffscreenRender(ps, data);
+    const auto cleanup = qScopeGuard([&data] { endOffscreenRender(data); });
 
     sortedOpaqueObjects = data.getSortedOpaqueRenderableObjects(*camera);
 
@@ -744,6 +781,10 @@ void ScreenMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
     ps = data.getPipelineState();
     ps.samples = 1; // screen texture is always non-MSAA
     ps.viewCount = data.layer.viewCount; // but is a 2D texture array when multiview
+
+    adjustOriginForOffscreenRender(ps, data);
+    const auto cleanup = qScopeGuard([&data] { endOffscreenRender(data); });
+
     if (ps.flags.testFlag(QSSGRhiGraphicsPipelineState::Flag::DepthTestEnabled))
         ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::DepthWriteEnabled, true);
 
@@ -1694,6 +1735,10 @@ void OITRenderPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
     ps.samples = rhiCtx->mainPassSampleCount();
     ps.viewCount = rhiCtx->mainPassViewCount();
 
+    if (method == QSSGRenderLayer::OITMethod::WeightedBlended)
+        adjustOriginForOffscreenRender(ps, data);
+    const auto cleanup = qScopeGuard([&data] { endOffscreenRender(data); });
+
     ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::BlendEnabled, true);
     ps.flags.setFlag(QSSGRhiGraphicsPipelineState::Flag::DepthWriteEnabled, false);
 
@@ -1905,7 +1950,7 @@ void OITRenderPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
         clearPipeline = shaderCache->getBuiltInRhiShaders().getRhiClearImageShader(ps.viewCount);
 #endif
         QSSGRhiShaderResourceBindingList bindings;
-        quint32 clearImageData[8] = {0};
+        quint32 clearImageData[10] = {0};
 
         QSSGRhiDrawCallData &dcd(rhiCtxD->drawCallData({ this, clearPipeline.get(), nullptr, nullptr, 0 }));
         QRhiBuffer *&ubuf = dcd.ubuf;
@@ -1919,6 +1964,9 @@ void OITRenderPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
         clearImageData[5] = data.layerPrepResult.textureDimensions().height();
         clearImageData[6] = ps.samples;
         clearImageData[7] = 0;
+        const QPoint origin = currentViewportOrigin(data);
+        clearImageData[8] = quint32(origin.x());
+        clearImageData[9] = quint32(origin.y());
 
         rub->updateDynamicBuffer(ubuf, 0, ubufSize, clearImageData);
         quint32 zero = 0;
@@ -2079,27 +2127,32 @@ void OITCompositePass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &d
         QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
         QSSGRhiDrawCallData &dcd(rhiCtxD->drawCallData({ this, nullptr, nullptr, nullptr, 0 }));
         QRhiBuffer *&ubuf = dcd.ubuf;
-        const int ubufSize = 6 * sizeof(quint32);
+        const int ubufSize = 8 * sizeof(quint32);
+        const QPoint origin = currentViewportOrigin(data);
         if (!ubuf) {
             ubuf = rhiCtx->rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, ubufSize);
             ubuf->create();
         }
 #ifdef QSSG_OIT_USE_BUFFERS
-        const quint32 values[6] = { 0,
+        const quint32 values[8] = { 0,
                                     quint32(data.layer.oitNodeCount),
                                     quint32(ps.samples),
                                     0,
                                     quint32(data.layerPrepResult.textureDimensions().width()),
-                                    quint32(data.layerPrepResult.textureDimensions().height())
+                                    quint32(data.layerPrepResult.textureDimensions().height()),
+                                    quint32(origin.x()),
+                                    quint32(origin.y())
         };
 #else
         const quint32 sizeWithLayers = rhiABufferImage->texture->pixelSize().width();
-        const quint32 values[6] = { sizeWithLayers,
+        const quint32 values[8] = { sizeWithLayers,
                                     sizeWithLayers * sizeWithLayers,
                                     quint32(ps.samples),
                                     0,
                                     quint32(data.layerPrepResult.textureDimensions().width()),
-                                    quint32(data.layerPrepResult.textureDimensions().height())
+                                    quint32(data.layerPrepResult.textureDimensions().height()),
+                                    quint32(origin.x()),
+                                    quint32(origin.y())
                                     };
 #endif
         QRhiResourceUpdateBatch *rub = rhiCtx->rhi()->nextResourceUpdateBatch();
@@ -2343,6 +2396,9 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
 
     // Initial pipeline state from layer data
     ps = data.getPipelineState();
+    const auto origin = data.m_currentOrigin;
+    adjustOriginForOffscreenRender(ps, data);
+    const auto cleanup = qScopeGuard([&data, origin] { data.m_currentOrigin = origin; });
 
     bool renderablesFiltered = false;
 

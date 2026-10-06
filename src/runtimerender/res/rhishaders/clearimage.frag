@@ -14,6 +14,7 @@ layout(std140, binding = 0) uniform buf {
     ivec2 viewSize;
     uint samples;
     uint padding;
+    ivec2 viewportOrigin;
 } ubuf;
 
 #if QSSG_CLEAR_BUFFER == 1
@@ -28,7 +29,7 @@ layout(binding = 1, r32ui) uniform restrict coherent writeonly uimage2D qt_imgAu
 void main()
 {
     fragOutput = vec4(0.0);
-    const ivec2 pix = ivec2(gl_FragCoord.xy);
+    const ivec2 pix = ivec2(gl_FragCoord.xy) - ubuf.viewportOrigin;
     uint v = 0;
 #if QSHADER_VIEW_COUNT >= 2
     v = v_viewIndex;

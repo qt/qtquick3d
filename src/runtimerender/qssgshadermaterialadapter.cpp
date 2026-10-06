@@ -178,6 +178,11 @@ bool QSSGShaderDefaultMaterialAdapter::usesCustomMorphing()
     return false;
 }
 
+bool QSSGShaderDefaultMaterialAdapter::usesFragcoord()
+{
+    return false;
+}
+
 QSSGRenderDefaultMaterial::MaterialSpecularModel QSSGShaderDefaultMaterialAdapter::specularModel()
 {
     return m_material.specularModel;
@@ -523,6 +528,11 @@ bool QSSGShaderCustomMaterialAdapter::usesCustomMorphing()
     return m_material.m_renderFlags.testFlag(QSSGRenderCustomMaterial::RenderFlag::Morphing);
 }
 
+bool QSSGShaderCustomMaterialAdapter::usesFragcoord()
+{
+    return m_material.m_renderFlags.testFlag(QSSGRenderCustomMaterial::RenderFlag::Fragcoord);
+}
+
 QSSGRenderDefaultMaterial::MaterialSpecularModel QSSGShaderCustomMaterialAdapter::specularModel()
 {
     return QSSGRenderDefaultMaterial::MaterialSpecularModel::SchlickGGX;
@@ -859,7 +869,7 @@ static const QSSGCustomMaterialVariableSubstitution qssg_var_subst_tab[] = {
     { "POINT_SIZE", "gl_PointSize", false },
 
     // fragment inputs
-    { "FRAGCOORD", "gl_FragCoord", false },
+    { "FRAGCOORD", "(gl_FragCoord - vec4(qt_viewportOrigin, 0.0, 0.0))", false },
 
     // functions
     { "DIRECTIONAL_LIGHT", "qt_directionalLightProcessor", false },
@@ -1075,6 +1085,8 @@ void QSSGShaderCustomMaterialAdapter::beginPrepareCustomShader(
                     md.flags |= QSSGCustomShaderMetaData::UsesTransmission;
                     md.flags |= QSSGCustomShaderMetaData::UsesScreenTexture;
                     md.flags |= QSSGCustomShaderMetaData::UsesScreenMipTexture;
+                } else if (trimmedId == QByteArrayLiteral("FRAGCOORD")) {
+                    md.flags |= QSSGCustomShaderMetaData::UsesFragcoord;
                 }
 
                 for (const QSSGCustomMaterialVariableSubstitution &subst : qssg_var_subst_tab) {

@@ -52,6 +52,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderMaterialAdapter
     virtual bool hasLighting() = 0;
     virtual bool usesCustomSkinning() = 0;
     virtual bool usesCustomMorphing() = 0;
+    virtual bool usesFragcoord() = 0;
     virtual QSSGRenderDefaultMaterial::MaterialSpecularModel specularModel() = 0;
     virtual QSSGRenderDefaultMaterial::MaterialAlphaMode alphaMode() = 0;
     virtual QSSGRenderDefaultMaterial::VertexColorMaskFlags vertexColorRedMask() = 0;
@@ -140,6 +141,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderDefaultMaterialAdapter final : pu
     bool hasLighting() override;
     bool usesCustomSkinning() override;
     bool usesCustomMorphing() override;
+    bool usesFragcoord() override;
     QSSGRenderDefaultMaterial::MaterialSpecularModel specularModel() override;
     QSSGRenderDefaultMaterial::MaterialAlphaMode alphaMode() override;
     QSSGRenderDefaultMaterial::VertexColorMaskFlags vertexColorRedMask() override;
@@ -217,6 +219,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderCustomMaterialAdapter final : pub
     bool hasLighting() override;
     bool usesCustomSkinning() override;
     bool usesCustomMorphing() override;
+    bool usesFragcoord() override;
     QSSGRenderDefaultMaterial::MaterialSpecularModel specularModel() override;
     QSSGRenderDefaultMaterial::MaterialAlphaMode alphaMode() override;
     QSSGRenderDefaultMaterial::VertexColorMaskFlags vertexColorRedMask() override;

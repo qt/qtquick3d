@@ -129,6 +129,8 @@ void QSSGRhiQuadRenderer::recordRenderQuad(QSSGRhiContext *rhiCtx,
     cb->setGraphicsPipeline(pipeline);
     cb->setShaderResources(srb);
     cb->setViewport(ps->viewport);
+    if (ps->flags.testFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor))
+        cb->setScissor(ps->scissor);
 
     quint32 vertexOffset = flags.testAnyFlags(RenderBehind) ? 5 * 4 * sizeof(float) : 0;
 
@@ -196,6 +198,8 @@ void QSSGRhiCubeRenderer::recordRenderCube(QSSGRhiContext *rhiCtx, QSSGRhiGraphi
     cb->setGraphicsPipeline(pipeline);
     cb->setShaderResources(srb);
     cb->setViewport(ps->viewport);
+    if (ps->flags.testFlag(QSSGRhiGraphicsPipelineState::Flag::UsesScissor))
+        cb->setScissor(ps->scissor);
 
     QRhiCommandBuffer::VertexInput vb(m_vbuf->buffer(), 0);
     Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);

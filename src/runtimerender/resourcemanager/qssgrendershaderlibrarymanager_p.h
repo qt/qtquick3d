@@ -63,7 +63,8 @@ struct QSSGCustomShaderMetaData
         UsesAnisotropy = 1 << 23,
         UsesIridescence = 1 << 24,
         UsesDispersion = 1 << 25,
-        UsesInstanceIndex = 1 << 26
+        UsesInstanceIndex = 1 << 26,
+        UsesFragcoord = 1 << 27
     };
     Q_DECLARE_FLAGS(Flags, Flag)
 

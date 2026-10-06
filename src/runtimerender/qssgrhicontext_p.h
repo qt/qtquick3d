@@ -483,6 +483,7 @@ public:
         int listNodeCount = -1;
         int viewSize = -1;
         int samples = -1;
+        int viewportOrigin = -1;
 
         struct ImageIndices
         {
