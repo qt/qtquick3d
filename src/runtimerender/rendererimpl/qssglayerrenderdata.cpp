@@ -3433,6 +3433,7 @@ QSSGLayerRenderData::~QSSGLayerRenderData()
     // leave stale entries behind as views come and go.
     if (const auto &rhiCtx = renderer->contextInterface()->rhiContext(); rhiCtx && rhiCtx->isValid()) {
         auto *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
+        QSSGDrawCallDataOwners owners;
         const QSSGRenderPass *passes[] = { &shadowMapPass, &reflectionMapPass, &zPrePassPass, &ssaoMapPass,
                                            &depthMapPass, &depthMapPassMS, &skyMaterialPass, &screenMapPass,
                                            &reflectionPass, &item2DPass, &skyboxPass, &skyMaterialBackgroundPass,
@@ -3440,9 +3441,9 @@ QSSGLayerRenderData::~QSSGLayerRenderData()
                                            &oitRenderPass, &oitCompositePass, &infiniteGridPass, &debugDrawPass,
                                            &normalPass, &motionVectorMapPass };
         for (const QSSGRenderPass *pass : passes)
-            rhiCtxD->cleanupDrawCallDataForCid(pass);
+            owners.cids.insert(pass);
         for (const auto &userPass : userPasses)
-            rhiCtxD->cleanupDrawCallDataForCid(&userPass);
+            owners.cids.insert(&userPass);
         rhiCtxD->releaseAutoLodData(&layer);
         // Extension-driven renderables are keyed on the owning extension
         // combined with the prep context slot (see prepareRenderables()), so
@@ -3450,9 +3451,10 @@ QSSGLayerRenderData::~QSSGLayerRenderData()
         for (const auto &extCtx : extContexts) {
             if (extCtx.owner) {
                 const auto cid = reinterpret_cast<const void *>(quintptr(extCtx.owner) ^ extCtx.slot);
-                rhiCtxD->cleanupDrawCallDataForCid(cid);
+                owners.cids.insert(cid);
             }
         }
+        rhiCtxD->cleanupDrawCallData(owners);
     }
 
     renderer->unregisterItem2DData(*item2DData);
