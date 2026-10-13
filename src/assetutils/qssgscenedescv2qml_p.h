@@ -67,7 +67,8 @@ struct QmlExportOptions
     // elements. Negative means never; binary files also need a local baseUrl.
     int keyframeFileThreshold = -1;
     // When set, receives the local paths of the files written besides the
-    // document (keyframe files).
+    // document (keyframe files and payloads, which are written under baseUrl
+    // by their names; see Component::setPayload()).
     QStringList *writtenFiles = nullptr;
 };
 

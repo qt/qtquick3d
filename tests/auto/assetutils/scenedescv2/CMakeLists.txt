@@ -28,6 +28,7 @@ qt_internal_add_test(tst_scenedescv2
         Qt::Quick
         Qt::Quick3DPrivate
         Qt::Quick3DRuntimeRenderPrivate
+        Qt::Quick3DUtilsPrivate
         Qt::Quick3DAssetUtilsPrivate
     TESTDATA ${test_data}
 )

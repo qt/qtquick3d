@@ -181,6 +181,7 @@ private:
     bool valueToQml(const Object &object, const Property &property, QString &out) const;
     bool enumToQml(const Object &object, const Property &property, QString &out) const;
     QString urlToQml(const QUrl &url) const;
+    QString payloadFileFor(const QString &name) const;
     QString referenceToQml(const QByteArray &id) const;
 
     QString indent() const { return QString(m_depth * 4, u' '); }
@@ -195,6 +196,7 @@ private:
     QSet<QString> m_modules;
     QSet<QString> m_directoryImports;
     QSet<QString> m_keyframeFiles;
+    mutable QHash<QString, QString> m_payloadFiles;
     int m_depth = 0;
 };
 
@@ -655,8 +657,41 @@ QString Writer::referenceToQml(const QByteArray &id) const
     return it != m_qmlIds.cend() ? it.value() : QStringLiteral("null");
 }
 
+// Writes a payload to its name under the export directory, once per export.
+// Returns the relative path, or an empty string when it cannot be written.
+QString Writer::payloadFileFor(const QString &name) const
+{
+    if (const auto it = m_payloadFiles.constFind(name); it != m_payloadFiles.cend())
+        return it.value();
+    QString relative;
+    if (!m_component.hasPayload(name)) {
+        qCWarning(lcSceneDescV2Qml, "The document has no payload '%s'", qPrintable(name));
+    } else if (!m_options.baseUrl.isLocalFile()) {
+        qCWarning(lcSceneDescV2Qml, "Payload '%s' needs a local baseUrl to be written", qPrintable(name));
+    } else {
+        const QString path = QDir(m_options.baseUrl.toLocalFile()).filePath(name);
+        const QByteArray data = m_component.payload(name);
+        QFile file(path);
+        if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file.open(QIODevice::WriteOnly)
+            || file.write(data) != data.size()) {
+            qCWarning(lcSceneDescV2Qml, "Cannot write payload file '%s': %s", qPrintable(path),
+                      qPrintable(file.errorString()));
+        } else {
+            relative = name;
+            if (m_options.writtenFiles)
+                m_options.writtenFiles->append(path);
+        }
+    }
+    m_payloadFiles.insert(name, relative);
+    return relative;
+}
+
 QString Writer::urlToQml(const QUrl &url) const
 {
+    if (Component::isPayloadUrl(url)) {
+        const QString file = payloadFileFor(Component::payloadName(url));
+        return quoted(file.isEmpty() ? url.toString() : file);
+    }
     if (url.isLocalFile() && m_options.baseUrl.isLocalFile()) {
         const QDir base(m_options.baseUrl.toLocalFile());
         return quoted(base.relativeFilePath(url.toLocalFile()));

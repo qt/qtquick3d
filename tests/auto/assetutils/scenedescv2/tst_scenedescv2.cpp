@@ -19,6 +19,8 @@
 #include <QtQuick3D/qquick3dobject.h>
 #include <QtQuick3D/private/qquick3dobject_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrendernode_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderbuffermanager_p.h>
+#include <QtQuick3DUtils/private/qssgmesh_p.h>
 #include <QtQuick/qquickview.h>
 #include <QtQuick/qsgrendererinterface.h>
 #include <QtQuick3D/private/qquick3dmaterial_p.h>
@@ -40,6 +42,8 @@
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qtemporarydir.h>
+#include <QtGui/qimage.h>
+#include <QtCore/qbuffer.h>
 
 #ifdef QT_STATIC
 // Static builds need the QML plugins explicitly imported, since the test loads
@@ -182,6 +186,12 @@ private slots:
     void qmlExportTimeline();
     void qmlExportKeyframeFiles();
     void blendTreeRoundTripAndExport();
+
+    // Payloads
+    void payloadRoundTrip();
+    void payloadNames();
+    void qmlExportPayloads();
+    void payloadsLive();
 
 private:
     bool m_quick3dRegistered = false;
@@ -4276,6 +4286,236 @@ void tst_SceneDescV2::blendTreeRoundTripAndExport()
     QVERIFY(liveBlend);
     QCOMPARE(liveBlend->property("weight").toDouble(), 0.25);
     QCOMPARE(liveBlend->property("source1").value<QObject *>(), root->findChild<QObject *>(QStringLiteral("nodeA")));
+}
+
+// The built-in cube in the .mesh file format.
+static QByteArray cubeMeshData()
+{
+    const QSSGMesh::Mesh mesh = QSSGBufferManager::loadMeshData(QSSGRenderPath(QStringLiteral("#Cube")));
+    QByteArray data;
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::WriteOnly);
+    mesh.save(&buffer);
+    return data;
+}
+
+// A tiny but valid PNG.
+static QByteArray pngData()
+{
+    QImage image(2, 2, QImage::Format_RGBA8888);
+    image.fill(Qt::red);
+    QByteArray data;
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return data;
+}
+
+// A model whose mesh, and a texture whose image, are payloads.
+static std::unique_ptr<Component> makePayloadScene()
+{
+    auto scene = std::make_unique<Component>();
+    scene->setPayload(QStringLiteral("meshes/cube.mesh"), cubeMeshData());
+    scene->setPayload(QStringLiteral("maps/red.png"), pngData());
+
+    auto texture = std::make_unique<Resource>(QByteArrayLiteral("Texture"));
+    texture->setId("tex");
+    texture->setProperty("source", Component::payloadUrl(QStringLiteral("maps/red.png")), Property::IsUrl);
+    scene->addResource(std::move(texture));
+
+    auto root = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    root->setId("root");
+    auto model = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    model->setId("model");
+    model->setProperty("source", Component::payloadUrl(QStringLiteral("meshes/cube.mesh")), Property::IsUrl);
+    root->addChild(std::move(model));
+    scene->addRoot(std::move(root));
+    scene->rebuildIndex();
+    return scene;
+}
+
+void tst_SceneDescV2::payloadRoundTrip()
+{
+    std::unique_ptr<Component> scene = makePayloadScene();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl baseUrl = QUrl::fromLocalFile(dir.path());
+
+    std::unique_ptr<Component> read = Component::fromCbor(scene->toCbor(baseUrl), baseUrl);
+    QVERIFY(read);
+    QCOMPARE(read->payloadNames(), scene->payloadNames());
+    for (const QString &name : scene->payloadNames())
+        QCOMPARE(read->payload(name), scene->payload(name));
+
+    const Object *model = read->objectById("model");
+    QVERIFY(model);
+    const Property *source = model->property("source");
+    QVERIFY(source);
+    QVERIFY(source->flags().testFlag(Property::IsUrl));
+    QCOMPARE(source->value().toUrl(), Component::payloadUrl(QStringLiteral("meshes/cube.mesh")));
+
+    // A document without payloads writes no payload section.
+    Component empty;
+    QVERIFY(!empty.toCbor().contains("payloads"));
+}
+
+void tst_SceneDescV2::payloadNames()
+{
+    Component scene;
+    for (const QString &bad : { QString(), QStringLiteral("/abs.mesh"), QStringLiteral("../up.mesh"),
+                                QStringLiteral(".."), QStringLiteral("a/../b.mesh"),
+                                QStringLiteral("dir/"), QStringLiteral("./a.mesh"),
+                                QStringLiteral("maps/wood#2.png"), QStringLiteral("a?b.png"),
+                                QStringLiteral("100%.png"), QStringLiteral("a:b.png"),
+                                QStringLiteral("dir\\a.png"), QStringLiteral("a\nb.png") }) {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Invalid payload name")));
+        QVERIFY2(!scene.setPayload(bad, "x"), qPrintable(bad));
+    }
+    QVERIFY(scene.payloadNames().isEmpty());
+
+    // File names as people write them are fine.
+    QVERIFY(scene.setPayload(QStringLiteral("My Model/wood grain.png"), "1"));
+    QVERIFY(scene.setPayload(QStringLiteral("modèle/bois.png"), "1"));
+    QVERIFY(scene.removePayload(QStringLiteral("My Model/wood grain.png")));
+    QVERIFY(scene.removePayload(QStringLiteral("modèle/bois.png")));
+
+    QVERIFY(scene.setPayload(QStringLiteral("a.bin"), "1"));
+    QVERIFY(scene.setPayload(QStringLiteral("a.bin"), "2"));
+    QCOMPARE(scene.payload(QStringLiteral("a.bin")), QByteArray("2"));
+    QVERIFY(scene.removePayload(QStringLiteral("a.bin")));
+    QVERIFY(!scene.removePayload(QStringLiteral("a.bin")));
+
+    const QUrl url = Component::payloadUrl(QStringLiteral("meshes/my mesh.mesh"));
+    QVERIFY(Component::isPayloadUrl(url));
+    QCOMPARE(Component::payloadName(url), QStringLiteral("meshes/my mesh.mesh"));
+    QVERIFY(!Component::isPayloadUrl(QUrl::fromLocalFile(QStringLiteral("/tmp/a.mesh"))));
+    QCOMPARE(Component::payloadName(QUrl(QStringLiteral("#Cube"))), QString());
+}
+
+void tst_SceneDescV2::qmlExportPayloads()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    std::unique_ptr<Component> scene = makePayloadScene();
+    // Only referenced payloads are written.
+    scene->setPayload(QStringLiteral("unused.bin"), "x");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl baseUrl = QUrl::fromLocalFile(dir.path() + QLatin1Char('/'));
+    QStringList written;
+    QmlExportOptions options;
+    options.baseUrl = baseUrl;
+    options.writtenFiles = &written;
+    const QString qml = toQml(*scene, options);
+
+    QVERIFY2(qml.contains(QLatin1StringView("source: \"meshes/cube.mesh\"")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("source: \"maps/red.png\"")), qPrintable(qml));
+    QCOMPARE(written.size(), 2);
+    QFile mesh(dir.filePath(QStringLiteral("meshes/cube.mesh")));
+    QVERIFY(mesh.open(QIODevice::ReadOnly));
+    QCOMPARE(mesh.readAll(), scene->payload(QStringLiteral("meshes/cube.mesh")));
+    QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("unused.bin"))));
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(qml.toUtf8(), baseUrl.resolved(QUrl(QStringLiteral("scene.qml"))));
+    std::unique_ptr<QObject> root(component.create());
+    QVERIFY2(root, qPrintable(component.errorString()));
+
+    // Without a local directory there is nowhere to put them.
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("needs a local baseUrl")));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("needs a local baseUrl")));
+    const QString detached = toQml(*scene);
+    QVERIFY2(detached.contains(QLatin1StringView("source: \"payload:meshes/cube.mesh\"")), qPrintable(detached));
+}
+
+void tst_SceneDescV2::payloadsLive()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    QScopedPointer<QObject> sceneParentHolder(makeSceneParent());
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(sceneParentHolder.data());
+    QVERIFY(sceneParent);
+
+    std::unique_ptr<Component> scene = makePayloadScene();
+    QVERIFY(scene->createLiveTree(sceneParent));
+    Object *model = scene->objectById("model");
+    Object *texture = scene->objectById("tex");
+    QVERIFY(model && model->liveObject() && texture && texture->liveObject());
+
+    const QUrl meshPayload = Component::payloadUrl(QStringLiteral("meshes/cube.mesh"));
+    const QUrl liveMesh = model->liveObject()->property("source").toUrl();
+    QVERIFY2(liveMesh.toString().startsWith(u'!'), qPrintable(liveMesh.toString()));
+    QVERIFY(QSSGBufferManager::loadMeshData(QSSGRenderPath(liveMesh.toString())).isValid());
+    QCOMPARE(scene->payloadUrlForLive(liveMesh), meshPayload);
+    QCOMPARE(model->property("source")->value().toUrl(), meshPayload);
+
+    const QUrl liveImage = texture->liveObject()->property("source").toUrl();
+    QVERIFY(liveImage.isLocalFile());
+    {
+        // Closed again before the payload is released below; Windows does not
+        // remove a file that is still open.
+        QFile image(liveImage.toLocalFile());
+        QVERIFY(image.open(QIODevice::ReadOnly));
+        QCOMPARE(image.readAll(), scene->payload(QStringLiteral("maps/red.png")));
+    }
+
+    // A live edit to another URL is mirrored as usual; going back to the
+    // payload's live URL mirrors the payload URL again.
+    const QUrl other(QStringLiteral("#Sphere"));
+    model->liveObject()->setProperty("source", other);
+    QCOMPARE(model->property("source")->value().toUrl(), other);
+    model->liveObject()->setProperty("source", liveMesh);
+    QCOMPARE(model->property("source")->value().toUrl(), meshPayload);
+
+    // Replaced data gets a new live URL when the property is pushed again.
+    QVERIFY(scene->setPayload(QStringLiteral("maps/red.png"), pngData()));
+    QVERIFY(texture->pushProperty("source"));
+    const QUrl replaced = texture->liveObject()->property("source").toUrl();
+    QVERIFY(replaced.isLocalFile());
+    QVERIFY(replaced != liveImage);
+    QCOMPARE(texture->property("source")->value().toUrl(),
+             Component::payloadUrl(QStringLiteral("maps/red.png")));
+    // The version it replaced is gone, and so is its directory.
+    QVERIFY(!QFileInfo::exists(liveImage.toLocalFile()));
+    QVERIFY(!QFileInfo(liveImage.toLocalFile()).absoluteDir().exists());
+    QVERIFY(QFileInfo::exists(replaced.toLocalFile()));
+
+    // Likewise a replaced mesh is unregistered once its successor is in use.
+    QVERIFY(scene->setPayload(QStringLiteral("meshes/cube.mesh"), cubeMeshData()));
+    QVERIFY(model->pushProperty("source"));
+    const QUrl replacedMesh = model->liveObject()->property("source").toUrl();
+    QVERIFY(replacedMesh != liveMesh);
+    QVERIFY(QSSGBufferManager::loadMeshData(QSSGRenderPath(replacedMesh.toString())).isValid());
+    QVERIFY(!QSSGBufferManager::loadMeshData(QSSGRenderPath(liveMesh.toString())).isValid());
+
+    // A version several live objects use stays until the last of them moves
+    // on. The first one pushed must not take it away from the others.
+    auto secondPtr = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    secondPtr->setId("second");
+    secondPtr->setProperty("source", meshPayload, Property::IsUrl);
+    Node *second = scene->roots().front()->addChild(std::move(secondPtr));
+    QCOMPARE(second->liveObject()->property("source").toUrl(), replacedMesh);
+    QVERIFY(scene->setPayload(QStringLiteral("meshes/cube.mesh"), cubeMeshData()));
+    QVERIFY(model->pushProperty("source"));
+    const QUrl sharedNext = model->liveObject()->property("source").toUrl();
+    QVERIFY(sharedNext != replacedMesh);
+    QVERIFY(QSSGBufferManager::loadMeshData(QSSGRenderPath(replacedMesh.toString())).isValid());
+    QVERIFY(second->pushProperty("source"));
+    QCOMPARE(second->liveObject()->property("source").toUrl(), sharedNext);
+    QVERIFY(!QSSGBufferManager::loadMeshData(QSSGRenderPath(replacedMesh.toString())).isValid());
+
+    // A live object that moves to another URL itself lets go of it too.
+    QVERIFY(scene->setPayload(QStringLiteral("meshes/cube.mesh"), cubeMeshData()));
+    QVERIFY(model->pushProperty("source"));
+    second->liveObject()->setProperty("source", other);
+    QVERIFY(!QSSGBufferManager::loadMeshData(QSSGRenderPath(sharedNext.toString())).isValid());
+
+    // A payload the document does not have resolves to nothing.
+    QCOMPARE(scene->livePayloadUrl(QStringLiteral("missing.mesh")), QUrl());
 }
 
 QTEST_MAIN(tst_SceneDescV2)

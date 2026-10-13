@@ -10,7 +10,10 @@
 #include <QtCore/qcborstreamwriter.h>
 #include <QtCore/qbuffer.h>
 #include <QtCore/qdatastream.h>
+#include <QtCore/qatomic.h>
 #include <QtCore/qdir.h>
+#include <QtCore/qfile.h>
+#include <QtCore/qfileinfo.h>
 #include <QtCore/qloggingcategory.h>
 #include <QtCore/qmetasequence.h>
 #include <QtCore/qmutex.h>
@@ -18,6 +21,7 @@
 #include <QtCore/qrect.h>
 #include <QtCore/qsize.h>
 #include <QtCore/private/qtools_p.h>
+#include <QtCore/qtemporarydir.h>
 #include <QtGui/qcolor.h>
 #include <QtGui/qfont.h>
 #include <QtGui/qmatrix4x4.h>
@@ -38,6 +42,8 @@
 #include <QtQuick/qquickitem.h>
 #include <QtQuick3D/qquick3dobject.h>
 #include <QtQuick3D/private/qquick3dobject_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderbuffermanager_p.h>
+#include <QtQuick3DUtils/private/qssgmesh_p.h>
 
 #ifdef QT_QUICK3D_ENABLE_RT_ANIMATIONS
 #include <QtQuickTimeline/private/qquicktimeline_p.h>
@@ -60,6 +66,8 @@ static constexpr QLatin1StringView kVersion("v");
 static constexpr QLatin1StringView kResources("resources");
 static constexpr QLatin1StringView kRoots("roots");
 static constexpr QLatin1StringView kCustom("custom");
+static constexpr QLatin1StringView kPayloads("payloads");
+static constexpr QLatin1StringView kPayloadScheme("payload");
 
 // Object map keys.
 static constexpr QLatin1StringView kId("id");
@@ -1630,6 +1638,8 @@ void Object::detach()
     if (m_component && m_liveKey)
         m_component->unregisterLive(m_liveKey, this);
     m_liveKey = nullptr;
+    if (m_component)
+        m_component->releaseLivePayloads(this);
     m_agent.reset();
     m_obj = nullptr;
     m_component = nullptr;
@@ -1787,6 +1797,8 @@ QVariant Object::coerce(const Property &p, const QMetaProperty &mp) const
             out.convert(mp.metaType());
         return out;
     }
+    if (m_component && v.metaType().id() == QMetaType::QUrl && Component::isPayloadUrl(v.toUrl()))
+        return m_component->livePayloadUrl(Component::payloadName(v.toUrl()));
     return v;
 }
 
@@ -1832,6 +1844,8 @@ void Object::writeProperty(Property &p, bool refreshAliases, bool ignoreSyncGuar
         qCWarning(lcSceneDescV2, "Failed to set '%s' on %s", p.name().constData(),
                   m_obj->metaObject()->className());
     }
+    if (m_component)
+        m_component->holdLivePayload(this, p);
     p.clearDirty();
     if (refreshAliases)
         refreshStoredAliases(p);
@@ -1944,11 +1958,18 @@ void Object::pullProperty(const QMetaProperty &mp, bool notify)
             p->m_flags = flags;
         }
     } else {
+        // A payload's live URL stands for the payload in the description.
+        QVariant stored = v;
+        if (m_component && v.metaType().id() == QMetaType::QUrl) {
+            const QUrl payload = m_component->payloadUrlForLive(v.toUrl());
+            if (!payload.isEmpty())
+                stored = payload;
+        }
         if (!p) {
-            m_properties.emplace_back(name, v);
+            m_properties.emplace_back(name, stored);
             p = &m_properties.back();
         } else {
-            p->m_value = v;
+            p->m_value = stored;
         }
     }
     p->m_dirty = 0;
@@ -1961,7 +1982,10 @@ void Object::handleLivePropertyChanged(int metaPropIndex)
 {
     if (!m_obj)
         return;
-    pullProperty(m_obj->metaObject()->property(metaPropIndex), true);
+    const QMetaProperty mp = m_obj->metaObject()->property(metaPropIndex);
+    pullProperty(mp, true);
+    if (m_component && mp.metaType().id() == QMetaType::QUrl)
+        m_component->holdLiveUrl(this, mp.name(), mp.read(m_obj).toUrl());
 }
 
 void Object::startObserving()
@@ -2484,6 +2508,162 @@ bool Resource::reloadImport()
 // Component
 // -----------------------------------------------------------------------------
 
+// Live forms of the payloads, created on first use by a live tree. Meshes
+// are registered with the buffer manager under an asset id of their own, so
+// replacing one never hands out a URL the buffer manager has cached; other
+// payloads become files, each version in its own directory for the same
+// reason.
+struct Component::LivePayloads
+{
+    ~LivePayloads()
+    {
+        for (const QString &assetId : std::as_const(meshAssets))
+            QSSGBufferManager::unregisterMeshData(assetId);
+    }
+
+    QUrl urlFor(const QString &name, const QByteArray &data)
+    {
+        if (const auto it = urls.constFind(name); it != urls.cend())
+            return it.value();
+        const QUrl url = name.endsWith(QLatin1StringView(".mesh")) ? registerMesh(name, data)
+                                                                   : writeFile(name, data);
+        if (url.isValid()) {
+            urls.insert(name, url);
+            names.insert(url, name);
+        }
+        return url;
+    }
+
+    // No longer handed out, and released once no live property holds it.
+    void forget(const QString &name)
+    {
+        const QUrl url = urls.take(name);
+        if (url.isEmpty())
+            return;
+        names.remove(url);
+        retired.insert(url);
+        releaseIfUnheld(url);
+    }
+
+    void hold(const Object *object, const QByteArray &property, const QUrl &url)
+    {
+        const auto objectIt = heldBy.find(object);
+        const QUrl previous = objectIt != heldBy.end() ? objectIt->value(property) : QUrl();
+        if (previous == url)
+            return;
+        if (!url.isEmpty()) {
+            heldBy[object].insert(property, url);
+            ++holders[url];
+        } else {
+            objectIt->remove(property);
+            if (objectIt->isEmpty())
+                heldBy.erase(objectIt);
+        }
+        if (!previous.isEmpty())
+            unhold(previous);
+    }
+
+    void releaseHeldBy(const Object *object)
+    {
+        const QHash<QByteArray, QUrl> held = heldBy.take(object);
+        for (const QUrl &url : held)
+            unhold(url);
+    }
+
+    void unhold(const QUrl &url)
+    {
+        if (--holders[url] > 0)
+            return;
+        holders.remove(url);
+        releaseIfUnheld(url);
+    }
+
+    void releaseIfUnheld(const QUrl &url)
+    {
+        if (!retired.contains(url) || holders.value(url) > 0)
+            return;
+        retired.remove(url);
+        release(url);
+    }
+
+    void release(const QUrl &url)
+    {
+        if (const auto it = meshAssets.constFind(url); it != meshAssets.cend()) {
+            QSSGBufferManager::unregisterMeshData(it.value());
+            meshAssets.erase(it);
+            return;
+        }
+        if (!dir || !url.isLocalFile())
+            return;
+        const QString path = url.toLocalFile();
+        if (!path.startsWith(dir->path() + u'/'))
+            return;
+        QFile file(path);
+        if (!file.remove()) {
+            // On Windows, while anything still has the file open.
+            qCWarning(lcSceneDescV2, "Cannot remove payload file '%s': %s", qPrintable(path),
+                      qPrintable(file.errorString()));
+        }
+        QDir parent = QFileInfo(path).absoluteDir();
+        while (parent.absolutePath() != QDir(dir->path()).absolutePath() && parent.isEmpty()) {
+            const QString name = parent.dirName();
+            if (!parent.cdUp() || !parent.rmdir(name))
+                break;
+        }
+    }
+
+    QUrl registerMesh(const QString &name, const QByteArray &data)
+    {
+        QBuffer buffer;
+        buffer.setData(data);
+        buffer.open(QIODevice::ReadOnly);
+        const QSSGMesh::Mesh mesh = QSSGMesh::Mesh::loadMesh(&buffer);
+        if (!mesh.isValid()) {
+            qCWarning(lcSceneDescV2, "Payload '%s' is not valid mesh data", qPrintable(name));
+            return QUrl();
+        }
+        static QBasicAtomicInteger<quint64> nextAsset = Q_BASIC_ATOMIC_INITIALIZER(0);
+        const QString assetId = QStringLiteral("qssgscenedescv2_%1").arg(nextAsset.fetchAndAddRelaxed(1));
+        QSSGBufferManager::registerMeshData(assetId, { mesh });
+        const QUrl url(QSSGBufferManager::runtimeMeshSourceName(assetId, 0));
+        meshAssets.insert(url, assetId);
+        return url;
+    }
+
+    QUrl writeFile(const QString &name, const QByteArray &data)
+    {
+        if (!dir) {
+            dir = std::make_unique<QTemporaryDir>();
+            if (!dir->isValid()) {
+                qCWarning(lcSceneDescV2, "Cannot create a directory for payloads: %s",
+                          qPrintable(dir->errorString()));
+                dir.reset();
+                return QUrl();
+            }
+        }
+        const QString path = QDir(dir->path()).filePath(QString::number(++fileVersion) + u'/' + name);
+        QFile file(path);
+        if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file.open(QIODevice::WriteOnly)
+            || file.write(data) != data.size()) {
+            qCWarning(lcSceneDescV2, "Cannot write payload '%s' to '%s': %s", qPrintable(name),
+                      qPrintable(path), qPrintable(file.errorString()));
+            return QUrl();
+        }
+        return QUrl::fromLocalFile(path);
+    }
+
+    QHash<QString, QUrl> urls;
+    QHash<QUrl, QString> names;
+    // The live URL each live property holds, how many hold each, and the
+    // versions replaced since that wait for their last holder.
+    QHash<const Object *, QHash<QByteArray, QUrl>> heldBy;
+    QHash<QUrl, int> holders;
+    QSet<QUrl> retired;
+    QHash<QUrl, QString> meshAssets;
+    std::unique_ptr<QTemporaryDir> dir;
+    int fileVersion = 0;
+};
+
 Component::Component() = default;
 
 Component::~Component()
@@ -2860,6 +3040,101 @@ void Component::notifyPropertyChanged(Object *object, const QByteArray &name, co
         m_propertyChanged(object, name, oldValue);
 }
 
+bool Component::isValidPayloadName(const QString &name)
+{
+    // The QML writer puts the name in a URL, where '#', '?' and '%' change
+    // what it means and ':' makes a scheme (and an alternate data stream on
+    // NTFS); the rest cannot be in a file name on Windows.
+    for (QChar ch : name) {
+        if (ch.unicode() < 0x20 || QStringView(u"#?%:\\*\"<>|").contains(ch))
+            return false;
+    }
+    return !name.isEmpty() && QDir::isRelativePath(name) && QDir::cleanPath(name) == name
+            && name != QLatin1StringView("..") && !name.startsWith(QLatin1StringView("../"))
+            && !name.endsWith(u'/');
+}
+
+bool Component::setPayload(const QString &name, const QByteArray &data)
+{
+    if (!isValidPayloadName(name)) {
+        qCWarning(lcSceneDescV2, "Invalid payload name '%s'", qPrintable(name));
+        return false;
+    }
+    m_payloads.insert(name, data);
+    if (m_livePayloads)
+        m_livePayloads->forget(name);
+    return true;
+}
+
+bool Component::removePayload(const QString &name)
+{
+    if (m_livePayloads)
+        m_livePayloads->forget(name);
+    return m_payloads.remove(name) > 0;
+}
+
+QUrl Component::payloadUrl(const QString &name)
+{
+    QUrl url;
+    url.setScheme(kPayloadScheme);
+    url.setPath(name);
+    return url;
+}
+
+bool Component::isPayloadUrl(const QUrl &url)
+{
+    return url.scheme() == kPayloadScheme;
+}
+
+QString Component::payloadName(const QUrl &url)
+{
+    return isPayloadUrl(url) ? url.path() : QString();
+}
+
+void Component::holdLivePayload(const Object *object, const Property &property)
+{
+    if (!m_livePayloads)
+        return;
+    QUrl url;
+    const QVariant &value = property.value();
+    if (value.metaType().id() == QMetaType::QUrl && isPayloadUrl(value.toUrl()))
+        url = m_livePayloads->urls.value(payloadName(value.toUrl()));
+    m_livePayloads->hold(object, property.name(), url);
+}
+
+void Component::holdLiveUrl(const Object *object, const QByteArray &property, const QUrl &liveUrl)
+{
+    if (!m_livePayloads)
+        return;
+    const LivePayloads &live = *m_livePayloads;
+    const bool payload = live.names.contains(liveUrl) || live.holders.contains(liveUrl);
+    m_livePayloads->hold(object, property, payload ? liveUrl : QUrl());
+}
+
+void Component::releaseLivePayloads(const Object *object)
+{
+    if (m_livePayloads)
+        m_livePayloads->releaseHeldBy(object);
+}
+
+QUrl Component::livePayloadUrl(const QString &name)
+{
+    const auto it = m_payloads.constFind(name);
+    if (it == m_payloads.cend())
+        return QUrl();
+    if (!m_livePayloads)
+        m_livePayloads = std::make_unique<LivePayloads>();
+    return m_livePayloads->urlFor(name, it.value());
+}
+
+QUrl Component::payloadUrlForLive(const QUrl &liveUrl) const
+{
+    if (!m_livePayloads)
+        return QUrl();
+    const auto it = m_livePayloads->names.constFind(liveUrl);
+    return it != m_livePayloads->names.cend() ? payloadUrl(it.value()) : QUrl();
+}
+
 bool Component::toCbor(QIODevice *device, const QUrl &baseUrl) const
 {
     SerializationBaseScope base(baseUrl);
@@ -2887,6 +3162,16 @@ bool Component::toCbor(QIODevice *device, const QUrl &baseUrl) const
     for (const Object *custom : m_customObjects)
         custom->write(writer);
     writer.endArray();
+
+    if (!m_payloads.isEmpty()) {
+        writer.append(kPayloads);
+        writer.startMap(quint64(m_payloads.size()));
+        for (auto it = m_payloads.cbegin(); it != m_payloads.cend(); ++it) {
+            writer.append(it.key());
+            writer.append(it.value());
+        }
+        writer.endMap();
+    }
 
     writer.endMap();
 
@@ -2960,6 +3245,19 @@ std::unique_ptr<Component> Component::fromCbor(QIODevice *device, const QUrl &ba
                             Object::readObject(reader, [] { return std::make_unique<Object>(QByteArray{}); });
                     if (object)
                         component->addCustomObject(std::move(object));
+                }
+                if (reader.lastError() == QCborError::NoError)
+                    reader.leaveContainer();
+            } else {
+                reader.next();
+            }
+        } else if (key == kPayloads) {
+            if (reader.isMap()) {
+                reader.enterContainer();
+                while (reader.lastError() == QCborError::NoError && reader.hasNext()) {
+                    const QString name = readString(reader);
+                    const QByteArray data = readByteArray(reader);
+                    component->setPayload(name, data);
                 }
                 if (reader.lastError() == QCborError::NoError)
                     reader.leaveContainer();

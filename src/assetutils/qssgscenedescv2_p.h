@@ -26,10 +26,12 @@
 #include <QtCore/qbytearray.h>
 #include <QtCore/qbytearraylist.h>
 #include <QtCore/qhash.h>
+#include <QtCore/qmap.h>
 #include <QtCore/qmetaobject.h>
 #include <QtCore/qpointer.h>
 #include <QtCore/qset.h>
 #include <QtCore/qstring.h>
+#include <QtCore/qstringlist.h>
 #include <QtCore/qurl.h>
 #include <QtCore/qvariant.h>
 
@@ -492,6 +494,28 @@ public:
     const std::vector<Resource *> &resources() const { return m_resources; }
     const std::vector<Object *> &customObjects() const { return m_customObjects; }
 
+    // Payloads are files the document carries, such as meshes and images,
+    // named by relative path and referenced through payloadUrl(). Live
+    // objects get a URL the renderer can load instead. New data reaches a
+    // live object when its property is pushed again; the old version is
+    // released once no live property holds it.
+    bool setPayload(const QString &name, const QByteArray &data);
+    QByteArray payload(const QString &name) const { return m_payloads.value(name); }
+    bool hasPayload(const QString &name) const { return m_payloads.contains(name); }
+    QStringList payloadNames() const { return m_payloads.keys(); }
+    bool removePayload(const QString &name);
+
+    static QUrl payloadUrl(const QString &name);
+    static bool isPayloadUrl(const QUrl &url);
+    static QString payloadName(const QUrl &url);
+    // Whether name is a relative path that cannot leave its directory and
+    // holds nothing that changes its meaning in a URL ('#', '?', '%', ':')
+    // or that Windows does not allow in a file name.
+    static bool isValidPayloadName(const QString &name);
+
+    QUrl livePayloadUrl(const QString &name);
+    QUrl payloadUrlForLive(const QUrl &liveUrl) const;
+
     // Adding, inserting, removing and taking objects, and setId(), keep the
     // index, live or not. A rebuild is needed after addCustomObject(), after
     // QML adds children to a live tree, and to bring back an id a removed or
@@ -510,8 +534,9 @@ public:
     static std::unique_ptr<Component> fromCbor(QIODevice *device, const QUrl &baseUrl = QUrl());
 
     // Version 3 added owned objects, object metadata and specialized types
-    // (keyframe groups); version 2 documents are still read.
-    static constexpr int formatVersion = 3;
+    // (keyframe groups), version 4 payloads; version 2 documents are still
+    // read.
+    static constexpr int formatVersion = 4;
     static constexpr int oldestReadableFormatVersion = 2;
 
     // Returns the first root's live object.
@@ -549,6 +574,11 @@ public:
     void unindexObject(Object *object);
 
 private:
+    // Record which payload versions live properties hold.
+    void holdLivePayload(const Object *object, const Property &property);
+    void holdLiveUrl(const Object *object, const QByteArray &property, const QUrl &liveUrl);
+    void releaseLivePayloads(const Object *object);
+
     QObject *createResourceLive(Resource *resource, QQuick3DObject *sceneParent) const;
     void instantiateResource(Resource *resource, QQuick3DObject *sceneParent);
 
@@ -559,6 +589,11 @@ private:
     std::vector<Node *> m_roots;
     std::vector<Resource *> m_resources;
     std::vector<Object *> m_customObjects;
+
+    // Sorted, so that the output is deterministic.
+    QMap<QString, QByteArray> m_payloads;
+    struct LivePayloads;
+    std::unique_ptr<LivePayloads> m_livePayloads;
 
     QHash<QByteArray, Object *> m_byId;
     QHash<QObject *, Object *> m_byLive;
