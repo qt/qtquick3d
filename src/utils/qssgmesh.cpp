@@ -536,7 +536,7 @@ quint64 MeshInternal::readMeshData(QIODevice *device, quint64 offset, Mesh *mesh
                 qWarning("Mesh morph target buffer for %u vertices is too large", vertexCount);
                 return 0;
             }
-            mesh->m_targetBuffer.data.resize(targetBufferSize);
+            mesh->m_targetBuffer.data.resize(targetBufferSize, '\0');
             const quint32 numComps = targetBufferEntriesCount / numTargets;
             for (quint32 i = 0; i < targetBufferEntriesCount; ++i) {
                 auto &entry = mesh->m_targetBuffer.entries[i];
@@ -904,7 +904,7 @@ Mesh Mesh::fromAssetData(const QVector<AssetVertexEntry> &vbufEntries,
                 const quint32 targetEntrySize = entry.data.size();
                 quint32 targetEntryTexWidth = qCeil(qSqrt(((targetEntrySize + 15) >> 4)));
                 targetCompStride = targetEntryTexWidth * targetEntryTexWidth * 4 * sizeof(float);
-                mesh.m_targetBuffer.data.resize(targetCompStride * numTargets * numTargetComps);
+                mesh.m_targetBuffer.data.resize(targetCompStride * numTargets * numTargetComps, '\0');
             }
 
             // At assets, these entries are appended sequentially from target 0 to target N - 1
@@ -1069,7 +1069,7 @@ Mesh Mesh::fromRuntimeData(const RuntimeMeshData &data, QString *error)
         const quint32 vertexCount = data.m_vertexBuffer.size() / data.m_stride;
         const quint32 targetEntryTexWidth = qCeil(qSqrt(vertexCount));
         const quint32 targetCompStride = targetEntryTexWidth * targetEntryTexWidth * 4 * sizeof(float);
-        mesh.m_targetBuffer.data.resize(targetCompStride * data.m_targetAttributeCount);
+        mesh.m_targetBuffer.data.resize(targetCompStride * data.m_targetAttributeCount, '\0');
 
         QVarLengthArray<RuntimeMeshData::TargetAttribute> sortedAttribs(
                                             data.m_targetAttributes,
