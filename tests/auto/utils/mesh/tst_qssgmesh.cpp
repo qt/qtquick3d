@@ -376,6 +376,8 @@ private slots:
     void saveReportsAFailedWrite();
     void fuzzRegressions_data();
     void fuzzRegressions();
+    void morphTargetPaddingIsZero_data();
+    void morphTargetPaddingIsZero();
 
 private:
     static Mesh load(const QByteArray &blob, quint32 id = 0)
@@ -1089,6 +1091,142 @@ void tst_QSSGMesh::fuzzRegressions()
     const Mesh::VertexBuffer vb = mesh.vertexBuffer();
     for (const Mesh::Subset &subset : mesh.subsets())
         QVERIFY(subset.count <= quint32(vb.data.size()) + quint32(mesh.indexBuffer().data.size()));
+}
+
+void tst_QSSGMesh::morphTargetPaddingIsZero_data()
+{
+    QTest::addColumn<QString>("source");
+    QTest::addColumn<int>("vertexCount");
+    QTest::addColumn<quint16>("meshVersion");
+    QTest::addColumn<int>("targetStride");
+
+    for (int vertexCount : { 24, 25 }) {
+        QTest::addRow("asset-%d-vertices", vertexCount)
+                << u"asset"_s << vertexCount << quint16(0) << 16;
+        for (quint16 version : { 3, 4, 5, 6 }) {
+            QTest::addRow("legacy-v%u-%d-vertices", unsigned(version), vertexCount)
+                    << u"legacy"_s << vertexCount << version << 12;
+        }
+        for (int stride : { 12, 16, 20 }) {
+            QTest::addRow("runtime-stride-%d-%d-vertices", stride, vertexCount)
+                    << u"runtime"_s << vertexCount << quint16(0) << stride;
+        }
+    }
+}
+
+// A target's data is a square texture, so all but a square number of
+// vertices leave texels unwritten. They used to be uninitialized memory,
+// which ended up in mesh files. Three-component attributes also leave the
+// fourth component of each texel unwritten.
+void tst_QSSGMesh::morphTargetPaddingIsZero()
+{
+    QFETCH(QString, source);
+    QFETCH(int, vertexCount);
+    QFETCH(quint16, meshVersion);
+    QFETCH(int, targetStride);
+
+    constexpr int targetCount = 2;
+    constexpr int componentCount = 2;
+    QByteArray positions;
+    QByteArray targetComponent;
+    for (int i = 0; i < vertexCount; ++i) {
+        const float p[3] = { float(i), 1.0f, 2.0f };
+        positions.append(reinterpret_cast<const char *>(p), sizeof(p));
+        const float t[4] = { float(i), 3.0f, 4.0f, 0.0f };
+        targetComponent.append(reinterpret_cast<const char *>(t), sizeof(t));
+    }
+    QList<AssetVertexEntry> entries {
+        { MeshInternal::getPositionAttrName(), positions, Mesh::ComponentType::Float32, 3 },
+    };
+    for (qint32 target = 0; target < targetCount; ++target) {
+        entries.append({ MeshInternal::getPositionAttrName(), targetComponent, Mesh::ComponentType::Float32, 4,
+                         target });
+        entries.append({ MeshInternal::getNormalAttrName(), targetComponent, Mesh::ComponentType::Float32, 4,
+                         target });
+    }
+    QByteArray indexes;
+    for (quint32 i = 0; i < quint32(vertexCount); ++i)
+        indexes.append(reinterpret_cast<const char *>(&i), sizeof(i));
+    AssetMeshSubset subset;
+    subset.count = vertexCount;
+
+    QByteArray legacyBlob;
+    RuntimeMeshData runtimeData;
+    if (source == "legacy"_L1) {
+        QList<MeshBuilder::Entry> legacyEntries { { "attr_pos"_ba, 10, 3, 0 } };
+        quint32 offset = 3 * sizeof(float);
+        for (int target = 0; target < targetCount; ++target) {
+            for (const QByteArray &name : { "attr_tpos"_ba, "attr_tnorm"_ba }) {
+                legacyEntries.append({ name + QByteArray::number(target), 10, 3, offset });
+                offset += 3 * sizeof(float);
+            }
+        }
+        QByteArray vertexData;
+        for (int i = 0; i < vertexCount; ++i) {
+            vertexData.append(positions.constData() + i * 3 * sizeof(float), 3 * sizeof(float));
+            for (int j = 0; j < targetCount * componentCount; ++j)
+                vertexData.append(targetComponent.constData() + i * 4 * sizeof(float), 3 * sizeof(float));
+        }
+        legacyBlob = MeshBuilder().setVersion(meshVersion)
+                                 .setStride(offset)
+                                 .setEntries(legacyEntries)
+                                 .setVertexData(vertexData)
+                                 .build();
+    } else if (source == "runtime"_L1) {
+        runtimeData.m_vertexBuffer = positions;
+        runtimeData.m_stride = 3 * sizeof(float);
+        runtimeData.m_attributeCount = 1;
+        Mesh::Subset runtimeSubset;
+        runtimeSubset.count = vertexCount;
+        runtimeData.m_subsets.append(runtimeSubset);
+        for (int target = 0; target < targetCount; ++target) {
+            for (auto semantic : { RuntimeMeshData::Attribute::PositionSemantic,
+                                   RuntimeMeshData::Attribute::NormalSemantic }) {
+                auto &attribute = runtimeData.m_targetAttributes[runtimeData.m_targetAttributeCount++];
+                attribute.attr.semantic = semantic;
+                attribute.attr.offset = runtimeData.m_targetBuffer.size();
+                attribute.targetId = target;
+                attribute.stride = targetStride;
+                for (int i = 0; i < vertexCount; ++i) {
+                    // The 16-byte stride takes the direct-copy path. Other
+                    // strides copy three floats and must zero the fourth.
+                    const int copySize = targetStride == 16 ? 16 : 12;
+                    runtimeData.m_targetBuffer.append(targetComponent.constData() + i * 4 * sizeof(float),
+                                                      copySize);
+                    runtimeData.m_targetBuffer.append(QByteArray(targetStride - copySize, '\x5a'));
+                }
+            }
+        }
+    }
+
+    constexpr qsizetype texelsSize = 25 * 4 * sizeof(float);
+    const QByteArray expected = targetComponent + QByteArray(texelsSize - targetComponent.size(), '\0');
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        // Leave something behind for the target buffer to be allocated over
+        {
+            QList<QByteArray> garbage;
+            for (int i = 0; i < 64; ++i)
+                garbage.append(QByteArray(texelsSize * targetCount * componentCount, char(0x5a)));
+        }
+        Mesh mesh;
+        if (source == "legacy"_L1) {
+            mesh = load(legacyBlob);
+        } else if (source == "runtime"_L1) {
+            QString error;
+            mesh = Mesh::fromRuntimeData(runtimeData, &error);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+        } else {
+            mesh = Mesh::fromAssetData(entries, indexes, Mesh::ComponentType::UnsignedInt32, { subset },
+                                       targetCount, componentCount);
+        }
+        QVERIFY(mesh.isValid());
+        QCOMPARE(mesh.targetBuffer().numTargets, targetCount);
+        QCOMPARE(mesh.targetBuffer().entries.size(), componentCount);
+        const QByteArray targetData = mesh.targetBuffer().data;
+        QCOMPARE(targetData.size(), texelsSize * targetCount * componentCount);
+        for (qsizetype offset = 0; offset < targetData.size(); offset += texelsSize)
+            QCOMPARE(targetData.sliced(offset, texelsSize), expected);
+    }
 }
 
 QTEST_APPLESS_MAIN(tst_QSSGMesh)
