@@ -80,6 +80,9 @@ public:
         IsObjectRefList = 0x2, // m_value is a QByteArrayList of ids
         IsUrl = 0x4,           // m_value is a QUrl
         IsEnumFlag = 0x8,      // m_value is an int holding an enum/flag value
+        // Declared by the object itself, as a CustomMaterial declares its
+        // uniforms; a dynamic property on a live object that lacks it
+        IsDeclared = 0x10,
     };
     Q_DECLARE_FLAGS(Flags, Flag)
 
@@ -279,6 +282,7 @@ protected:
     void adoptLiveValues();
     void startObserving();
     QVariant coerce(const Property &p, const QMetaProperty &mp) const;
+    QVariant declaredValue(const Property &p) const;
     void pullProperty(const QMetaProperty &mp, bool notify);
     void handleLivePropertyChanged(int metaPropIndex);
 

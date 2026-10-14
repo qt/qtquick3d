@@ -21,9 +21,11 @@ One-way QML export for the v2 scene description.
 
 A Component is written as a single QML document whose root element is the
 first root node of the description (or a wrapping Node when there are several
-roots). Resources and custom objects are declared as child objects of the
-root, ahead of the node tree, so that object references can be expressed as
-QML ids in the usual way.
+roots, or the first resource when there are none). Resources and custom
+objects are declared as child objects of the root, ahead of the node tree, so
+that object references can be expressed as QML ids in the usual way.
+Properties an object declares itself (Property::IsDeclared) are written as
+QML property declarations, typed after their values.
 
 The export is one way; there is no importer for QML. It reads only the
 description, never the live objects, so it works for attached and detached
@@ -97,7 +99,8 @@ struct QmlExportOptions
 };
 
 // Writes the description as a QML document to stream. Returns false if the
-// description is empty (nothing to export).
+// description is empty, or has no root and no resource that can be declared
+// as the root element (nothing to export).
 bool Q_QUICK3DASSETUTILS_EXPORT writeQml(const Component &component, QTextStream &stream,
                                          const QmlExportOptions &options = {});
 

@@ -146,6 +146,8 @@ private slots:
     void qmlExportDefaultFont();
     void qmlExportMaterialVariants();
     void qmlExportLayersWithoutRootId();
+    void qmlExportFont();
+    void declaredProperties();
 
     // Phase 4: importers.
     void importerRoundTrip();
@@ -169,6 +171,9 @@ private slots:
     void aliasPropertiesStayConsistent();
     void reloadResourceImportLive();
     void qmlExportResourceImporter();
+    void qmlExportDeclaredImportedType();
+    void qmlExportResourceRoot();
+    void qmlExportDeclaredNames();
 
     void liveSubtreeAttachesToRenderGraph();
     void unpackSequenceRenders();
@@ -1889,6 +1894,67 @@ void tst_SceneDescV2::qmlExportLoads()
     QCOMPARE(light->property("eulerRotation").value<QVector3D>(), QVector3D(-35.0f, -20.0f, 0.0f));
 }
 
+static QObject *makeEngineSceneParent(QQmlEngine *engine);
+
+// A material described on its own, with uniforms it declares, as the
+// material editor builds one.
+void tst_SceneDescV2::declaredProperties()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    Component scene;
+    auto *material = scene.addResource(std::make_unique<Resource>("CustomMaterial"));
+    material->setId("material");
+    material->setProperty("shift", 1.5f, Property::IsDeclared);
+    material->setProperty("tint", QVariant::fromValue(QVector3D(1, 0, 0.5f)), Property::IsDeclared);
+    material->setProperty("map", QByteArray("mapInput"), Property::IsObjectRef | Property::IsDeclared);
+    material->setProperty("cullMode", int(QQuick3DMaterial::NoCulling), Property::IsEnumFlag);
+    auto *texture = scene.addResource(std::make_unique<Resource>("Texture"));
+    texture->setId("texture");
+    auto *input = scene.addResource(std::make_unique<Resource>("TextureInput"));
+    input->setId("mapInput");
+    input->setProperty("texture", QByteArray("texture"), Property::IsObjectRef);
+    scene.rebuildIndex();
+
+    const std::unique_ptr<Component> read = Component::fromCbor(scene.toCbor());
+    QVERIFY(read);
+    QVERIFY(read->resources().front()->property("map")->flags().testFlag(Property::IsDeclared));
+
+    const QString qml = toQml(scene);
+    QVERIFY2(qml.contains(QLatin1StringView("CustomMaterial {")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("property real shift: 1.5")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("property vector3d tint: Qt.vector3d(1, 0, 0.5)")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("property TextureInput map: mapInput")), qPrintable(qml));
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(qml.toUtf8(), QUrl(QStringLiteral("qrc:/material.qml")));
+    std::unique_ptr<QObject> loaded(component.create());
+    QVERIFY2(loaded, qPrintable(component.errorString()));
+    QCOMPARE(loaded->property("shift").toFloat(), 1.5f);
+    QCOMPARE(loaded->property("cullMode").toInt(), int(QQuick3DMaterial::NoCulling));
+    QObject *loadedInput = loaded->property("map").value<QObject *>();
+    QVERIFY(loadedInput);
+    QVERIFY(loadedInput->property("texture").value<QObject *>());
+
+    // Live, the declared properties are dynamic properties of the material.
+    QScopedPointer<QObject> parentHolder(makeEngineSceneParent(&engine));
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(parentHolder.data());
+    QVERIFY(sceneParent);
+    scene.createLiveTree(sceneParent);
+    QObject *live = material->liveObject();
+    QVERIFY(live);
+    QVERIFY(live->dynamicPropertyNames().contains("shift"));
+    QCOMPARE(live->property("shift").toFloat(), 1.5f);
+    QCOMPARE(live->property("tint").value<QVector3D>(), QVector3D(1, 0, 0.5f));
+    QCOMPARE(live->property("map").value<QObject *>(), input->liveObject());
+    QCOMPARE(input->liveObject()->property("texture").value<QObject *>(), texture->liveObject());
+
+    material->setProperty("shift", 2.0f, Property::IsDeclared);
+    QCOMPARE(live->property("shift").toFloat(), 2.0f);
+}
+
 // -----------------------------------------------------------------------------
 // Importers
 // -----------------------------------------------------------------------------
@@ -2930,6 +2996,187 @@ void tst_SceneDescV2::qmlExportResourceImporter()
 
 // Mirrors what an editor "unpack" does: replace a live importer node with a
 // plain node built from its live object, in a live tree.
+void tst_SceneDescV2::qmlExportDeclaredImportedType()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl baseUrl = QUrl::fromLocalFile(dir.path() + QLatin1Char('/'));
+    const QUrl shinyUrl = writeQmlComponent(dir, QStringLiteral("materials/Shiny.qml"), kShinyQml);
+    QVERIFY(!shinyUrl.isEmpty());
+
+    // A description of resources only, whose first resource cannot be
+    // declared: the next one is the document's root element instead.
+    Component scene;
+    auto remotePtr = std::make_unique<QmlResourceImporter>(QUrl(QStringLiteral("qrc:/materials/other.qml")));
+    remotePtr->setId("other");
+    scene.addResource(std::move(remotePtr));
+    auto *material = scene.addResource(std::make_unique<Resource>("CustomMaterial"));
+    material->setId("material");
+    material->setProperty("map", QByteArray("shiny"), Property::IsObjectRef | Property::IsDeclared);
+    auto shinyPtr = std::make_unique<QmlResourceImporter>(shinyUrl);
+    shinyPtr->setId("shiny");
+    scene.addResource(std::move(shinyPtr));
+    scene.rebuildIndex();
+
+    QmlExportOptions options;
+    options.baseUrl = baseUrl;
+    options.writeHeaderComment = false;
+    const QRegularExpression skipped(QStringLiteral("Skipping imported resource 'other'"));
+    QTest::ignoreMessage(QtWarningMsg, skipped);
+    QString qml = toQml(scene, options);
+    QVERIFY2(qml.contains(QStringLiteral("\nCustomMaterial {\n")), qPrintable(qml));
+    // A reference to an imported object is of its document's type.
+    QVERIFY2(qml.contains(QStringLiteral("property Shiny map: shiny")), qPrintable(qml));
+    {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(qml.toUtf8(), baseUrl.resolved(QUrl(QStringLiteral("material.qml"))));
+        std::unique_ptr<QObject> loaded(component.create());
+        QVERIFY2(loaded, qPrintable(component.errorString()));
+        QObject *map = loaded->property("map").value<QObject *>();
+        QVERIFY(map);
+        QVERIFY(map->inherits("QQuick3DPrincipledMaterial"));
+    }
+
+    // Or a plain QtObject when the document cannot be declared as an element.
+    material->setProperty("other", QByteArray("other"), Property::IsObjectRef | Property::IsDeclared);
+    QTest::ignoreMessage(QtWarningMsg, skipped);
+    qml = toQml(scene, options);
+    QVERIFY2(qml.contains(QStringLiteral("property QtObject other:")), qPrintable(qml));
+
+    // Only importers that cannot be declared: nothing to write.
+    Component loaders;
+    auto loaderPtr = std::make_unique<QmlResourceImporter>(QUrl(QStringLiteral("qrc:/materials/other.qml")));
+    loaderPtr->setId("other");
+    loaders.addResource(std::move(loaderPtr));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("no resource can be declared")));
+    QString text;
+    QTextStream stream(&text);
+    QVERIFY(!writeQml(loaders, stream, options));
+    stream.flush();
+    QVERIFY2(text.isEmpty(), qPrintable(text)); // not even the imports
+}
+
+// A declared name the type already has is assigned rather than declared again,
+// and one QML cannot declare is left out, so the export loads.
+void tst_SceneDescV2::qmlExportDeclaredNames()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    Component scene;
+    auto *material = scene.addResource(std::make_unique<Resource>("CustomMaterial"));
+    material->setId("material");
+    material->setProperty("shift", 1.5f, Property::IsDeclared);
+    material->setProperty("lineWidth", 2.0f, Property::IsDeclared);
+    material->setProperty("Color", 1.0f, Property::IsDeclared);
+    // Valid uniform names in GLSL, but reserved in QML
+    material->setProperty("var", 1.0f, Property::IsDeclared);
+    material->setProperty("function", 1.0f, Property::IsDeclared);
+    scene.rebuildIndex();
+
+    QmlExportOptions options;
+    options.writeHeaderComment = false;
+    for (const char *name : { "Color", "var", "function" }) {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Skipping declared property '%1'.*")
+                                                                      .arg(QLatin1StringView(name))));
+    }
+    const QString qml = toQml(scene, options);
+    QVERIFY2(qml.contains(QStringLiteral("property real shift: 1.5")), qPrintable(qml));
+    QVERIFY2(qml.contains(QStringLiteral("lineWidth: 2")), qPrintable(qml));
+    QVERIFY2(!qml.contains(QStringLiteral("property real lineWidth")), qPrintable(qml));
+    QVERIFY2(!qml.contains(QStringLiteral("Color")), qPrintable(qml));
+    QVERIFY2(!qml.contains(QStringLiteral(" var")), qPrintable(qml));
+    QVERIFY2(!qml.contains(QStringLiteral(" function")), qPrintable(qml));
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(qml.toUtf8(), QUrl(QStringLiteral("file:///material.qml")));
+    std::unique_ptr<QObject> loaded(component.create());
+    QVERIFY2(loaded, qPrintable(component.errorString() + u'\n' + qml));
+    QCOMPARE(loaded->property("lineWidth").toFloat(), 2.0f);
+}
+
+// The resource that holds the others in a description of resources only takes
+// them in its default property, which only a default property named data does
+// for any type.
+void tst_SceneDescV2::qmlExportResourceRoot()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    QmlExportOptions options;
+    options.writeHeaderComment = false;
+    const auto loads = [](const QString &qml) {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(qml.toUtf8(), QUrl(QStringLiteral("file:///resources.qml")));
+        std::unique_ptr<QObject> loaded(component.create());
+        return loaded != nullptr;
+    };
+
+    // A Timeline first, then a Texture: the Texture holds the Timeline.
+    Component scene;
+    auto timelinePtr = std::make_unique<Resource>(QByteArrayLiteral("Timeline"));
+    timelinePtr->setModule("QtQuick.Timeline");
+    timelinePtr->setId("timeline");
+    scene.addResource(std::move(timelinePtr));
+    auto texturePtr = std::make_unique<Resource>(QByteArrayLiteral("Texture"));
+    texturePtr->setId("texture");
+    scene.addResource(std::move(texturePtr));
+    scene.rebuildIndex();
+    QString qml = toQml(scene, options);
+    QVERIFY2(qml.contains(QStringLiteral("\nTexture {\n")), qPrintable(qml));
+    QVERIFY2(loads(qml), qPrintable(qml));
+
+    // An InstanceList is a QtQuick3D object, but its default property is its
+    // instances: the Texture holds it.
+    Component instances;
+    auto listPtr = std::make_unique<Resource>(QByteArrayLiteral("InstanceList"));
+    listPtr->setId("instanceList");
+    instances.addResource(std::move(listPtr));
+    auto mapPtr = std::make_unique<Resource>(QByteArrayLiteral("Texture"));
+    mapPtr->setId("map");
+    instances.addResource(std::move(mapPtr));
+    instances.rebuildIndex();
+    qml = toQml(instances, options);
+    QVERIFY2(qml.contains(QStringLiteral("\nTexture {\n")), qPrintable(qml));
+    QVERIFY2(loads(qml), qPrintable(qml));
+
+    // No QtQuick3D object among them: a Node holds them all.
+    Component timelines;
+    for (const char *id : { "first", "second" }) {
+        auto ptr = std::make_unique<Resource>(QByteArrayLiteral("Timeline"));
+        ptr->setModule("QtQuick.Timeline");
+        ptr->setId(id);
+        timelines.addResource(std::move(ptr));
+    }
+    timelines.rebuildIndex();
+    qml = toQml(timelines, options);
+    QVERIFY2(qml.contains(QStringLiteral("\nNode {\n")), qPrintable(qml));
+    QVERIFY2(qml.contains(QStringLiteral("import QtQuick3D\n")), qPrintable(qml));
+    QVERIFY2(loads(qml), qPrintable(qml));
+
+    // A single resource of any type is the root itself.
+    Component single;
+    auto onePtr = std::make_unique<Resource>(QByteArrayLiteral("Timeline"));
+    onePtr->setModule("QtQuick.Timeline");
+    single.addResource(std::move(onePtr));
+    qml = toQml(single, options);
+    QVERIFY2(qml.contains(QStringLiteral("\nTimeline {\n")), qPrintable(qml));
+
+    // A single resource whose type name cannot be declared leaves nothing to
+    // export.
+    Component undeclarable;
+    undeclarable.addResource(std::make_unique<Resource>(QByteArrayLiteral("Not a type")));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Nothing to export.*")));
+    qml = toQml(undeclarable, options);
+    QVERIFY2(qml.isEmpty(), qPrintable(qml));
+}
+
 void tst_SceneDescV2::replaceImporterLive()
 {
     if (!m_quick3dRegistered)
@@ -4271,6 +4518,74 @@ void tst_SceneDescV2::qmlExportLayersWithoutRootId()
     options.bindLayersToRoot = true;
     const QString qml = toQml(*scene, options);
     QVERIFY2(!qml.contains(QLatin1StringView("layers:")), qPrintable(qml));
+}
+
+// A font is written as Qt.font() with only what differs from a plain font,
+// and loads back as the same font.
+void tst_SceneDescV2::qmlExportFont()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    Component scene;
+    auto rootPtr = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    rootPtr->setId("root");
+    QFont font(QStringLiteral("Helvetica"), 12);
+    font.setBold(true);
+    font.setItalic(true);
+    rootPtr->setProperty("label", font, Property::IsDeclared);
+    scene.addRoot(std::move(rootPtr));
+
+    QmlExportOptions options;
+    options.writeHeaderComment = false;
+    const QString qml = toQml(scene, options);
+    QVERIFY2(qml.contains(QLatin1StringView(
+                     "property font label: Qt.font({ family: \"Helvetica\", pointSize: 12, weight: 700, italic: true })")),
+             qPrintable(qml));
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(qml.toUtf8(), QUrl());
+    QScopedPointer<QObject> object(component.create());
+    QVERIFY2(object, qPrintable(component.errorString()));
+    const QFont loaded = object->property("label").value<QFont>();
+    QCOMPARE(loaded.family(), QStringLiteral("Helvetica"));
+    QCOMPARE(loaded.pointSize(), 12);
+    QVERIFY(loaded.bold());
+    QVERIFY(loaded.italic());
+
+    // The rest of what Qt.font() takes comes back too.
+    QFont detailed(QStringLiteral("Helvetica"), 12);
+    detailed.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
+    detailed.setHintingPreference(QFont::PreferNoHinting);
+    detailed.setStyleStrategy(QFont::StyleStrategy(QFont::PreferNoShaping | QFont::ContextFontMerging));
+    const QFont::Tag liga("liga");
+    const QFont::Tag wght("wght");
+    detailed.setFeature(liga, 0);
+    detailed.setVariableAxis(wght, 650);
+    scene.roots().front()->setProperty("detailed", detailed, Property::IsDeclared);
+    // A percentage cannot be written: Qt.font() would take it as pixels.
+    QFont percentage(QStringLiteral("Helvetica"), 12);
+    percentage.setLetterSpacing(QFont::PercentageSpacing, 120);
+    scene.roots().front()->setProperty("percentage", percentage, Property::IsDeclared);
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("percentage letter spacing of 120")));
+    const QString detailedQml = toQml(scene, options);
+    QVERIFY2(!detailedQml.contains(QLatin1StringView("letterSpacing: 120")), qPrintable(detailedQml));
+
+    QQmlComponent detailedComponent(&engine);
+    detailedComponent.setData(detailedQml.toUtf8(), QUrl());
+    QScopedPointer<QObject> detailedObject(detailedComponent.create());
+    QVERIFY2(detailedObject, qPrintable(detailedComponent.errorString()));
+    const QFont detailedLoaded = detailedObject->property("detailed").value<QFont>();
+    QCOMPARE(detailedLoaded.letterSpacingType(), QFont::AbsoluteSpacing);
+    QCOMPARE(detailedLoaded.letterSpacing(), 1.5);
+    QCOMPARE(detailedLoaded.hintingPreference(), QFont::PreferNoHinting);
+    QVERIFY(detailedLoaded.styleStrategy() & QFont::PreferNoShaping);
+    QVERIFY(detailedLoaded.styleStrategy() & QFont::ContextFontMerging);
+    QCOMPARE(detailedLoaded.featureValue(liga), 0u);
+    QVERIFY(detailedLoaded.isFeatureSet(liga));
+    QCOMPARE(detailedLoaded.variableAxisValue(wght), 650.0f);
+    QCOMPARE(detailedObject->property("percentage").value<QFont>().letterSpacing(), 0.0);
 }
 
 // Variants recorded in metadata select a model's materials.

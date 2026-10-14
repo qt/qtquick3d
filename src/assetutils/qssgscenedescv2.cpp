@@ -1812,6 +1812,30 @@ void Object::rebuildLiveList(const QByteArray &listProperty)
     }
 }
 
+// The value of a declared property that is a dynamic property of the live
+// object, where nothing tells the type to convert to.
+QVariant Object::declaredValue(const Property &p) const
+{
+    const QVariant &v = p.value();
+    const auto liveObject = [this](const QByteArray &id) -> QObject * {
+        const Object *o = m_component ? m_component->objectById(id) : nullptr;
+        return o ? o->liveObject() : nullptr;
+    };
+    if (p.flags().testFlag(Property::IsObjectRef))
+        return QVariant::fromValue(liveObject(v.toByteArray()));
+    if (p.flags().testFlag(Property::IsObjectRefList)) {
+        QList<QObject *> objects;
+        for (const QByteArray &id : v.value<QByteArrayList>()) {
+            if (QObject *o = liveObject(id))
+                objects.append(o);
+        }
+        return QVariant::fromValue(objects);
+    }
+    if (m_component && v.metaType().id() == QMetaType::QUrl && Component::isPayloadUrl(v.toUrl()))
+        return m_component->livePayloadUrl(Component::payloadName(v.toUrl()));
+    return v;
+}
+
 QVariant Object::coerce(const Property &p, const QMetaProperty &mp) const
 {
     const QVariant &v = p.value();
@@ -1846,6 +1870,13 @@ void Object::writeProperty(Property &p, bool refreshAliases, bool ignoreSyncGuar
     if (idx < 0) {
         idx = m_obj->metaObject()->indexOfProperty(p.name().constData());
         p.m_metaPropIndex = idx;
+    }
+    if (idx < 0 && p.flags().testFlag(Property::IsDeclared)) {
+        m_obj->setProperty(p.name().constData(), declaredValue(p));
+        if (m_component)
+            m_component->holdLivePayload(this, p);
+        p.clearDirty();
+        return;
     }
     if (idx < 0) {
         qCWarning(lcSceneDescV2, "No property '%s' on %s", p.name().constData(),
