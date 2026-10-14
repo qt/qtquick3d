@@ -3,9 +3,17 @@
 
 #pragma once
 
-#include <QtQuick3DAssetUtils/private/qssgscenedesc_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2names_p.h>
+#include <QtQuick3D/private/qquick3dcustommaterial_p.h>
 
 #include <QtCore/qpointer.h>
+#include <QtGui/qmatrix4x4.h>
+#include <QtGui/qvector2d.h>
+#include <QtGui/qvector3d.h>
+#include <QtGui/qvector4d.h>
+
+#include <memory>
 
 QT_BEGIN_NAMESPACE
 
@@ -58,19 +66,11 @@ public:
         QUrl frag;
     };
 
-    static void setUniform(QSSGSceneDesc::Material &material, const Uniform &uniform);
     QPointer<QQuick3DCustomMaterial> create(QQuick3DNode &parent, const UniformTable &uniforms, const Properties &properties, const Shaders &shaders);
     bool isValid() const;
-    friend QTextStream &operator<<(QTextStream &stream, const CustomMaterial &material)
-    {
-        using namespace QSSGSceneDesc;
-        const auto &scene = material.scene;
-        if (auto node = scene.root) {
-            Q_ASSERT(node->runtimeType == Material::RuntimeType::CustomMaterial);
-            writeQmlComponent(static_cast<const QSSGSceneDesc::Material &>(*node), stream);
-        }
-        return stream;
-    }
+    // Writes the material as a QML component; its textures are written
+    // under baseUrl.
+    bool writeQml(QTextStream &stream, const QUrl &baseUrl) const;
 
     friend QDataStream &operator<<(QDataStream &stream, const CustomMaterial::Uniform &uniform) { return writeToDataStream(stream, uniform); }
     friend QDataStream &operator>>(QDataStream &stream, CustomMaterial::Uniform &uniform) { return readFromDataStream(stream, uniform); }
@@ -78,8 +78,8 @@ public:
 private:
     static QDataStream &readFromDataStream(QDataStream &stream, Uniform &uniform);
     static QDataStream &writeToDataStream(QDataStream &stream, const Uniform &uniform);
-    static void writeQmlComponent(const QSSGSceneDesc::Material &material, QTextStream &stream);
-    QSSGSceneDesc::Scene scene;
+    void setUniform(QSSGSceneDescV2::Resource &material, const Uniform &uniform, QSSGSceneDescV2::ImportNames &names);
+    std::unique_ptr<QSSGSceneDescV2::Component> m_component;
 };
 
 QT_END_NAMESPACE

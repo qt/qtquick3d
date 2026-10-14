@@ -3,64 +3,47 @@
 
 #include "custommaterial.h"
 
-#include <QtCore/qdir.h>
+#include <QtCore/qbuffer.h>
+#include <QtCore/qfileinfo.h>
 
-#include <QtQuick3DAssetUtils/private/qssgrtutilities_p.h>
-#include <QtQuick3DAssetUtils/private/qssgqmlutilities_p.h>
-
-#include <QtQuick3D/private/qquick3dshaderutils_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2qml_p.h>
 
 QT_BEGIN_NAMESPACE
+
+using namespace QSSGSceneDescV2;
 
 using TextureStore = QHash<QString, QImage *>;
 Q_GLOBAL_STATIC(TextureStore, s_textureStore);
 
-template<typename T>
-static void setProperty(QQuick3DObject &obj, const char *name, T v)
-{
-    if (QQuick3DObjectPrivate::get(&obj)->type == QQuick3DObjectPrivate::Type::CustomMaterial) {
-        if constexpr (std::is_same_v<T, QSSGSceneDesc::Texture *>) {
-            if (QQuick3DTexture *texture = qobject_cast<QQuick3DTexture *>(v ? v->obj : nullptr)) {
-                auto textureInput = new QQuick3DShaderUtilsTextureInput(&obj);
-                textureInput->setTexture(texture);
-                obj.setProperty(name, QVariant::fromValue(textureInput));
-            }
-        } else {
-            obj.setProperty(name, QVariant::fromValue(v));
-        }
-    }
-}
-
-void CustomMaterial::setUniform(QSSGSceneDesc::Material &material, const Uniform &uniform)
+void CustomMaterial::setUniform(Resource &material, const Uniform &uniform, ImportNames &names)
 {
     if (uniform.name.isEmpty()) {
         qWarning() << "Uniform without name! Skipping";
         return;
     }
 
-    constexpr auto Dynamic = QSSGSceneDesc::Property::Type::Dynamic;
-
+    // Uniforms are properties the material declares
     switch (uniform.type) {
     case Uniform::Type::Bool:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<bool>, uniform.b, Dynamic);
+        material.setProperty(uniform.name, uniform.b, Property::IsDeclared);
         break;
     case Uniform::Type::Int:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<int>, uniform.i, Dynamic);
+        material.setProperty(uniform.name, uniform.i, Property::IsDeclared);
         break;
     case Uniform::Type::Float:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<float>, uniform.f, Dynamic);
+        material.setProperty(uniform.name, uniform.f, Property::IsDeclared);
         break;
     case Uniform::Type::Vec2:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<QVector2D>, uniform.vec2, Dynamic);
+        material.setProperty(uniform.name, uniform.vec2, Property::IsDeclared);
         break;
     case Uniform::Type::Vec3:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<QVector3D>, uniform.vec3, Dynamic);
+        material.setProperty(uniform.name, uniform.vec3, Property::IsDeclared);
         break;
     case Uniform::Type::Vec4:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<QVector4D>, uniform.vec4, Dynamic);
+        material.setProperty(uniform.name, uniform.vec4, Property::IsDeclared);
         break;
     case Uniform::Type::Mat44:
-        QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<QMatrix4x4>, uniform.m44, Dynamic);
+        material.setProperty(uniform.name, uniform.m44, Property::IsDeclared);
         break;
     case Uniform::Type::Sampler:
     {
@@ -78,20 +61,29 @@ void CustomMaterial::setUniform(QSSGSceneDesc::Material &material, const Uniform
             }
 
             if (it != end) {
-                const auto &image = *(*it);
-                const QSize resSize = image.size();
-                // Note: the image must not be deleted or modified while the textureData node is in the scene
-                auto *imageData = reinterpret_cast<const char *>(image.constBits());
-                QByteArray dataref = QByteArray::fromRawData(imageData, image.sizeInBytes());
-                const auto format = QByteArrayLiteral("rgba8888");
-                const auto &baseName = QString(fi.baseName() + QString::number(material.id));
-                auto name = baseName.toUtf8();
-                auto textureData = new QSSGSceneDesc::TextureData(dataref, resSize, format, 0, name);
-                QSSGSceneDesc::addNode(material, *textureData);
-                auto texture = new QSSGSceneDesc::Texture(QSSGSceneDesc::Texture::RuntimeType::Image2D);
-                QSSGSceneDesc::addNode(material, *texture);
-                QSSGSceneDesc::setProperty(*texture, "textureData", &QQuick3DTexture::setTextureData, textureData);
-                QSSGSceneDesc::setProperty(material, uniform.name.constData(), &setProperty<QSSGSceneDesc::Texture *>, texture, Dynamic);
+                // The image is carried in the description, as the editor
+                // keeps it when the file is gone
+                QByteArray data;
+                QBuffer buffer(&data);
+                buffer.open(QIODevice::WriteOnly);
+                if (!(*it)->save(&buffer, "PNG")) {
+                    qWarning("Failed to store image %s", qPrintable(path));
+                    break;
+                }
+                const QString payload = names.payload(QStringLiteral("maps/"), fi.completeBaseName(),
+                                                      QStringLiteral(".png"));
+                m_component->setPayload(payload, data);
+
+                const QByteArray baseId = QByteArray(uniform.name) + "Texture";
+                auto *texture = m_component->addResource(std::make_unique<Resource>(QByteArrayLiteral("Texture")));
+                texture->setId(baseId);
+                texture->setProperty("source", Component::payloadUrl(payload), Property::IsUrl);
+                // A TextureInput finds its material through its parent
+                auto input = std::make_unique<Object>(QByteArrayLiteral("TextureInput"));
+                input->setId(baseId + "Input");
+                input->setProperty("texture", texture->id(), Property::IsObjectRef);
+                material.setProperty(uniform.name, input->id(), Property::IsObjectRef | Property::IsDeclared);
+                material.addOwned(QByteArrayLiteral("data"), std::move(input));
             }
         }
         break;
@@ -104,47 +96,50 @@ void CustomMaterial::setUniform(QSSGSceneDesc::Material &material, const Uniform
 
 QPointer<QQuick3DCustomMaterial> CustomMaterial::create(QQuick3DNode &parent, const UniformTable &uniforms, const Properties &properties, const Shaders &shaders)
 {
-    using namespace QSSGSceneDesc;
-    QQuick3DCustomMaterial *ret = nullptr;
-    if (scene.root)
-        scene.reset();
+    m_component = std::make_unique<Component>();
+    Resource *material = m_component->addResource(std::make_unique<Resource>(QByteArrayLiteral("CustomMaterial")));
+    material->setId(QByteArrayLiteral("customMaterial"));
 
-    QSSGSceneDesc::Material *material = new Material(Material::RuntimeType::CustomMaterial);
-    addNode(scene, *material);
-
-    // Set uniforms
+    ImportNames names;
     for (const auto &uniform : uniforms)
-        setUniform(*material, uniform);
+        setUniform(*material, uniform, names);
 
     // Set common properties
     const Properties def;
     if (def.cullMode != properties.cullMode)
-        setProperty(*material, "cullMode", &QQuick3DCustomMaterial::setCullMode, properties.cullMode);
+        material->setProperty("cullMode", int(properties.cullMode), Property::IsEnumFlag);
     if (def.depthDrawMode != properties.depthDrawMode)
-        setProperty(*material, "depthDrawMode", &QQuick3DCustomMaterial::setDepthDrawMode, properties.depthDrawMode);
+        material->setProperty("depthDrawMode", int(properties.depthDrawMode), Property::IsEnumFlag);
     if (def.shadingMode != properties.shadingMode)
-        setProperty(*material, "shadingMode", &QQuick3DCustomMaterial::setShadingMode, properties.shadingMode);
+        material->setProperty("shadingMode", int(properties.shadingMode), Property::IsEnumFlag);
     if (def.sourceBlend != properties.sourceBlend)
-        setProperty(*material, "sourceBlend", &QQuick3DCustomMaterial::setSrcBlend, properties.sourceBlend);
+        material->setProperty("sourceBlend", int(properties.sourceBlend), Property::IsEnumFlag);
     if (def.destinationBlend != properties.destinationBlend)
-        setProperty(*material, "destinationBlend", &QQuick3DCustomMaterial::setDstBlend, properties.destinationBlend);
+        material->setProperty("destinationBlend", int(properties.destinationBlend), Property::IsEnumFlag);
 
     if (!shaders.vert.isEmpty())
-        setProperty(*material, "vertexShader", &QQuick3DCustomMaterial::setVertexShader, QUrl{ shaders.vert.toString() });
+        material->setProperty("vertexShader", shaders.vert, Property::IsUrl);
     if (!shaders.frag.isEmpty())
-        setProperty(*material, "fragmentShader", &QQuick3DCustomMaterial::setFragmentShader, QUrl{ shaders.frag.toString() });
+        material->setProperty("fragmentShader", shaders.frag, Property::IsUrl);
 
-    auto resourceParent = std::make_unique<QQuick3DNode>();
-    QSSGRuntimeUtils::createScene(parent, scene);
-    if (auto customMaterial = qobject_cast<QQuick3DCustomMaterial *>(material->obj)) {
-        resourceParent.release()->setParent(&parent);
-        ret = customMaterial;
-    }
-
-    return ret;
+    m_component->createLiveTree(&parent);
+    return qobject_cast<QQuick3DCustomMaterial *>(material->liveObject());
 }
 
-bool CustomMaterial::isValid() const { return scene.root != nullptr && scene.root->runtimeType == QSSGSceneDesc::Material::RuntimeType::CustomMaterial; }
+bool CustomMaterial::isValid() const
+{
+    return m_component && !m_component->resources().empty()
+            && m_component->resources().front()->typeName() == "CustomMaterial";
+}
+
+bool CustomMaterial::writeQml(QTextStream &stream, const QUrl &baseUrl) const
+{
+    if (!isValid())
+        return false;
+    QmlExportOptions options;
+    options.baseUrl = baseUrl;
+    return QSSGSceneDescV2::writeQml(*m_component, stream, options);
+}
 
 QDataStream &CustomMaterial::readFromDataStream(QDataStream &stream, Uniform &uniform)
 {
@@ -226,11 +221,6 @@ QDataStream &CustomMaterial::writeToDataStream(QDataStream &stream, const Unifor
         break;
     }
     return stream;
-}
-
-void CustomMaterial::writeQmlComponent(const QSSGSceneDesc::Material &material, QTextStream &stream)
-{
-    QSSGQmlUtilities::writeQmlComponent(material, stream, QDir());
 }
 
 QT_END_NAMESPACE

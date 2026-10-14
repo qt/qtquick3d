@@ -15,9 +15,6 @@
 
 #include <QtCore/qbuffer.h>
 
-#include <QtQuick3DAssetUtils/private/qssgrtutilities_p.h>
-#include <QtQuick3DAssetUtils/private/qssgqmlutilities_p.h>
-
 #include <QtGui/QImageReader>
 
 #include "uniformmodel.h"
@@ -458,12 +455,8 @@ bool MaterialAdapter::exportQmlComponent(const QUrl &componentFile, const QStrin
                 updateMaterialDescription(shaders);
                 auto saveFile = QFile(dirPath + QDir::separator() + filename);
                 if (saveFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-                    const auto orgPath = QDir::current().path();
-                    QDir::setCurrent(dirPath);
                     QTextStream out(&saveFile);
-                    out << m_materialDescr;
-                    QDir::setCurrent(orgPath);
-                    ret = true;
+                    ret = m_materialDescr.writeQml(out, QUrl::fromLocalFile(dirPath + QLatin1Char('/')));
                 }
             } else {
                 emit errorOccurred();

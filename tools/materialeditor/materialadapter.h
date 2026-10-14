@@ -19,8 +19,6 @@
 #include <QtCore/qabstractitemmodel.h>
 #include <QtCore/qstringlistmodel.h>
 
-#include <QtQuick3DAssetUtils/private/qssgscenedesc_p.h>
-
 #include "custommaterial.h"
 #include "buildmessage.h"
 #include "uniformmodel.h"
