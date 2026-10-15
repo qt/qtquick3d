@@ -6,23 +6,27 @@
 #include "qssgscenedescv2_p.h"
 #include "qssgscenedescv2keyframes_p.h"
 #include "qssgscenedescv2serialization_p.h"
-#include "qssgqmlutilities_p.h"
+#include "qssgscenedescv2names_p.h"
 
 #include <QtCore/qdir.h>
 #include <QtCore/qeasingcurve.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qhash.h>
+#include <QtCore/qjsonobject.h>
+#include <QtCore/qjsonvalue.h>
 #include <QtCore/qlocale.h>
 #include <QtCore/qloggingcategory.h>
 #include <QtCore/qmetaobject.h>
 #include <QtCore/qmetasequence.h>
 #include <QtCore/qpoint.h>
 #include <QtCore/qrect.h>
+#include <QtCore/qsavefile.h>
 #include <QtCore/qset.h>
 #include <QtCore/qsize.h>
 #include <QtCore/qtextstream.h>
 #include <QtGui/qcolor.h>
+#include <QtGui/qfont.h>
 #include <QtGui/qmatrix4x4.h>
 #include <QtGui/qquaternion.h>
 #include <QtGui/qvector2d.h>
@@ -31,10 +35,15 @@
 
 #include <QtQml/private/qqmlmetatype_p.h>
 #include <QtQml/private/qqmltype_p.h>
+#include <QtQuick3D/private/qquick3dcamera_p.h>
 #include <QtQuick3D/private/qquick3dcontentlayer_p.h>
 #include <QtQuick3D/private/qquick3dnode_p.h>
 
+#include <memory>
+
 QT_BEGIN_NAMESPACE
+
+using namespace Qt::StringLiterals;
 
 Q_STATIC_LOGGING_CATEGORY(lcSceneDescV2Qml, "qt.quick3d.assetutils.scenedescv2.qml")
 
@@ -106,11 +115,20 @@ QString number(double value)
     return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
 }
 
+// The shortest form that reads back as the same float; the double the
+// float widens to would print digits the float does not have.
 QString number(float value)
 {
     if (qIsNaN(value) || qIsInf(value))
         return QStringLiteral("0");
-    return QLocale::c().toString(value, 'g', QLocale::FloatingPointShortest);
+    const QLocale c = QLocale::c();
+    for (int precision = 1; precision < 9; ++precision) {
+        // As the double of those digits, so that 220 does not come out as 2.2e+02
+        const double digits = c.toDouble(c.toString(value, 'g', precision));
+        if (float(digits) == value)
+            return c.toString(digits, 'g', QLocale::FloatingPointShortest);
+    }
+    return c.toString(value, 'g', 9);
 }
 
 QString quoted(const QString &text)
@@ -149,6 +167,67 @@ QString call(QLatin1StringView function, const QStringList &args)
     return function + u'(' + args.join(QLatin1StringView(", ")) + u')';
 }
 
+// Qt.font() with the family, the size and whatever else differs from a plain
+// font, so the result does not depend on the platform's default font.
+QString fontToQml(const QFont &font)
+{
+    QStringList fields;
+    if (!font.family().isEmpty())
+        fields.append(QLatin1StringView("family: ") + quoted(font.family()));
+    if (!font.styleName().isEmpty())
+        fields.append(QLatin1StringView("styleName: ") + quoted(font.styleName()));
+    if (font.pixelSize() > 0)
+        fields.append(QLatin1StringView("pixelSize: ") + QString::number(font.pixelSize()));
+    else if (font.pointSizeF() > 0)
+        fields.append(QLatin1StringView("pointSize: ") + number(font.pointSizeF()));
+    if (font.weight() != QFont::Normal)
+        fields.append(QLatin1StringView("weight: ") + QString::number(font.weight()));
+    if (font.italic())
+        fields.append(QStringLiteral("italic: true"));
+    if (font.underline())
+        fields.append(QStringLiteral("underline: true"));
+    if (font.overline())
+        fields.append(QStringLiteral("overline: true"));
+    if (font.strikeOut())
+        fields.append(QStringLiteral("strikeout: true"));
+    if (!font.kerning())
+        fields.append(QStringLiteral("kerning: false"));
+    if (font.capitalization() != QFont::MixedCase)
+        fields.append(QLatin1StringView("capitalization: ") + QString::number(int(font.capitalization())));
+    // Qt.font() takes the letter spacing as absolute only
+    if (font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        if (font.letterSpacing() != 0)
+            fields.append(QLatin1StringView("letterSpacing: ") + number(font.letterSpacing()));
+    } else if (font.letterSpacing() != 0 && font.letterSpacing() != 100) {
+        // 0 is what a default font has, and means no change like 100 does.
+        qCWarning(lcSceneDescV2Qml, "Cannot write a percentage letter spacing of %s for font '%s'",
+                  qPrintable(number(font.letterSpacing())), qPrintable(font.family()));
+    }
+    if (font.wordSpacing() != 0)
+        fields.append(QLatin1StringView("wordSpacing: ") + number(font.wordSpacing()));
+    if (font.hintingPreference() != QFont::PreferDefaultHinting)
+        fields.append(QLatin1StringView("hintingPreference: ") + QString::number(int(font.hintingPreference())));
+    if (font.styleStrategy() & QFont::PreferNoShaping)
+        fields.append(QStringLiteral("preferShaping: false"));
+    if (font.styleStrategy() & QFont::ContextFontMerging)
+        fields.append(QStringLiteral("contextFontMerging: true"));
+    const auto tagMap = [](const QList<QFont::Tag> &tags, auto value) {
+        QStringList entries;
+        for (const QFont::Tag &tag : tags)
+            entries.append(quoted(QString::fromLatin1(tag.toString())) + QLatin1StringView(": ") + value(tag));
+        return QLatin1StringView("{ ") + entries.join(QLatin1StringView(", ")) + QLatin1StringView(" }");
+    };
+    if (const QList<QFont::Tag> tags = font.featureTags(); !tags.isEmpty()) {
+        fields.append(QLatin1StringView("features: ")
+                      + tagMap(tags, [&font](QFont::Tag tag) { return QString::number(font.featureValue(tag)); }));
+    }
+    if (const QList<QFont::Tag> tags = font.variableAxisTags(); !tags.isEmpty()) {
+        fields.append(QLatin1StringView("variableAxes: ")
+                      + tagMap(tags, [&font](QFont::Tag tag) { return number(font.variableAxisValue(tag)); }));
+    }
+    return QLatin1StringView("Qt.font({ ") + fields.join(QLatin1StringView(", ")) + QLatin1StringView(" })");
+}
+
 class Writer
 {
 public:
@@ -168,7 +247,14 @@ private:
     void writeObject(const Object &object, QLatin1StringView suffix = {});
     void writeNode(const Node &node);
     void writeImporterHeader(const Node &node);
-    void writeProperties(const Object &object);
+    void writeProperties(const Object &object, const QByteArray &skip = {});
+    void writeValue(const Property &property, const QString &text);
+    void writeNodeDeclarations(const Node &node);
+    bool isDocumentRoot(const Node &node) const;
+    bool isDefaultValue(const Object &object, const Property &property) const;
+    const Node *variantsOwner(const Node &model) const;
+    QString variantMaterialsToQml(const Node &model, const Node &owner) const;
+    QString referencesToQml(const QStringList &ids) const;
     void writeChildObjects(const Node &node);
     void writeOwnedObjects(const Object &object);
     void writeKeyframes(const KeyframeGroup &group);
@@ -197,6 +283,7 @@ private:
     QSet<QString> m_directoryImports;
     QSet<QString> m_keyframeFiles;
     mutable QHash<QString, QString> m_payloadFiles;
+    mutable QHash<QByteArray, QVariantMap> m_defaults;
     int m_depth = 0;
 };
 
@@ -319,7 +406,7 @@ void Writer::assignId(const Object &object)
 {
     if (object.id().isEmpty())
         return;
-    QString base = QSSGQmlUtilities::sanitizeQmlId(QString::fromUtf8(object.id()));
+    QString base = qmlId(QString::fromUtf8(object.id()));
     QString candidate = base;
     int n = 1;
     while (m_usedIds.contains(candidate))
@@ -341,6 +428,9 @@ void Writer::noteModule(const Object &object)
         }
         return;
     }
+    // Resolving the type registers its module's types when that has not
+    // happened yet (see Factory).
+    object.metaObject();
     const QQmlType type = qmlTypeForElement(object.typeName());
     if (type.isValid() && !type.module().isEmpty())
         m_modules.insert(type.module());
@@ -374,6 +464,10 @@ void Writer::writeObject(const Object &object, QLatin1StringView suffix)
         line() << "id: " << it.value() << '\n';
     if (!object.objectName().isEmpty())
         line() << "objectName: " << quoted(QString::fromUtf8(object.objectName())) << '\n';
+    if (object.typeName() == "Timeline") {
+        if (const QVariant fps = object.metadata().value(QStringLiteral("fps")); fps.isValid())
+            line() << "property real framesPerSecond: " << number(fps.toDouble()) << '\n';
+    }
     writeProperties(object);
     writeOwnedObjects(object);
     if (const auto *group = dynamic_cast<const KeyframeGroup *>(&object))
@@ -395,6 +489,8 @@ void Writer::writeOwnedObjects(const Object &object)
     for (const QByteArray &listProperty : object.ownedListNames()) {
         const Object::OwnedList &owned = object.ownedObjects(listProperty);
         if (owned.empty())
+            continue;
+        if (m_options.manualTimelines && object.typeName() == "Timeline" && listProperty == "animations")
             continue;
         if (!isQmlIdentifier(listProperty)) {
             qCWarning(lcSceneDescV2Qml, "Skipping list '%s' on '%s': not a property name",
@@ -461,7 +557,7 @@ QString Writer::keyframeFileFor(const KeyframeGroup &group)
         if (const auto it = m_qmlIds.constFind(timeline); it != m_qmlIds.cend())
             owner = it.value();
         else if (!timeline->objectName().isEmpty())
-            owner = QSSGQmlUtilities::sanitizeQmlId(QString::fromUtf8(timeline->objectName()));
+            owner = qmlId(QString::fromUtf8(timeline->objectName()));
         index = timeline->indexOfOwned(&group);
     }
     QString property = QString::fromUtf8(group.targetProperty());
@@ -525,6 +621,9 @@ bool Writer::skipProperty(const Object &object, const Property &property) const
     // A timeline's animations target the timeline implicitly.
     if (object.ownerListProperty() == "animations" && (name == "target" || name == "property"))
         return true;
+    // A timeline driven by the application is enabled by it.
+    if (m_options.manualTimelines && object.typeName() == "Timeline" && name == "enabled")
+        return true;
     return false;
 }
 
@@ -551,7 +650,11 @@ void Writer::writeNode(const Node &node)
         line() << "objectName: " << quoted(QString::fromUtf8(node.objectName())) << '\n';
     if (isImporter && !is2D && importInfoFor(node, m_options.baseUrl).asLoader)
         line() << "source: " << urlToQml(node.importSource()) << '\n';
-    writeProperties(node);
+    writeNodeDeclarations(node);
+    const Node *owner = variantsOwner(node);
+    writeProperties(node, owner ? QByteArrayLiteral("materials") : QByteArray());
+    if (owner)
+        line() << "materials: " << variantMaterialsToQml(node, *owner) << '\n';
     writeOwnedObjects(node);
     writeChildObjects(node);
     if (is2D) {
@@ -599,10 +702,180 @@ void Writer::writeChildObjects(const Node &node)
     }
 }
 
-void Writer::writeProperties(const Object &object)
+bool Writer::isDocumentRoot(const Node &node) const
+{
+    return m_component.roots().size() == 1 && m_component.roots().front() == &node;
+}
+
+void Writer::writeNodeDeclarations(const Node &node)
+{
+    // A camera's layers are the ones it renders, not ones it belongs to.
+    const QMetaObject *mo = node.metaObject();
+    const QString rootId = m_component.roots().size() == 1 ? m_qmlIds.value(m_component.roots().front())
+                                                           : QString();
+    if (m_options.bindLayersToRoot && !rootId.isEmpty() && !isDocumentRoot(node) && !node.property("layers")
+        && mo && mo->inherits(&QQuick3DNode::staticMetaObject)
+        && !mo->inherits(&QQuick3DCamera::staticMetaObject)) {
+        line() << "layers: " << rootId << ".layers\n";
+    }
+
+    const QStringList variants = node.metadata().value(QStringLiteral("materialVariants")).toStringList();
+    if (!variants.isEmpty()) {
+        QStringList names;
+        for (const QString &variant : variants)
+            names.append(quoted(variant));
+        line() << "property string materialVariant: \"\"\n";
+        line() << "readonly property list<string> materialVariants: [" << names.join(QLatin1StringView(", "))
+               << "]\n";
+    }
+
+    if (m_options.manualTimelines && isDocumentRoot(node)) {
+        QStringList entries;
+        QStringList ids;
+        for (const Resource *resource : m_component.resources()) {
+            const QString id = m_qmlIds.value(resource);
+            if (resource->typeName() != "Timeline" || id.isEmpty())
+                continue;
+            const QString name = resource->objectName().isEmpty() ? id : QString::fromUtf8(resource->objectName());
+            entries.append(quoted(name) + QLatin1StringView(": ") + id);
+            ids.append(id);
+        }
+        if (!ids.isEmpty()) {
+            line() << "property var timelineMap: ({ " << entries.join(QLatin1StringView(", ")) << " })\n";
+            line() << "property var timelineList: [" << ids.join(QLatin1StringView(", ")) << "]\n";
+        }
+    }
+}
+
+// The nearest node declaring the variants a model's variant materials
+// select from.
+const Node *Writer::variantsOwner(const Node &model) const
+{
+    if (model.metadata().value(QStringLiteral("variantMaterials")).toMap().isEmpty())
+        return nullptr;
+    for (const Node *node = model.parent(); node; node = node->parent()) {
+        if (!node->metadata().value(QStringLiteral("materialVariants")).toStringList().isEmpty())
+            return m_qmlIds.contains(node) ? node : nullptr;
+    }
+    return nullptr;
+}
+
+QString Writer::referencesToQml(const QStringList &ids) const
+{
+    QStringList refs;
+    for (const QString &id : ids) {
+        const QString ref = referenceToQml(id.toUtf8());
+        if (ref != QLatin1StringView("null"))
+            refs.append(ref);
+    }
+    return u'[' + refs.join(QLatin1StringView(", ")) + u']';
+}
+
+// A ternary chain over the owner's variants, ending in the model's own
+// materials for any other name.
+QString Writer::variantMaterialsToQml(const Node &model, const Node &owner) const
+{
+    const QString ownerId = m_qmlIds.value(&owner);
+    const QVariantMap materials = model.metadata().value(QStringLiteral("variantMaterials")).toMap();
+    QString expression;
+    for (const QString &variant : owner.metadata().value(QStringLiteral("materialVariants")).toStringList()) {
+        if (const auto it = materials.constFind(variant); it != materials.cend()) {
+            expression += ownerId + QLatin1StringView(".materialVariant === ") + quoted(variant)
+                    + QLatin1StringView(" ? ") + referencesToQml(it.value().toStringList())
+                    + QLatin1StringView(" : ");
+        }
+    }
+    QStringList defaults;
+    if (const Property *property = model.property("materials")) {
+        for (const QByteArray &id : property->value().value<QByteArrayList>())
+            defaults.append(QString::fromUtf8(id));
+    }
+    return expression + referencesToQml(defaults);
+}
+
+bool Writer::isDefaultValue(const Object &object, const Property &property) const
+{
+    if (property.flags() & (Property::IsObjectRef | Property::IsObjectRefList))
+        return false;
+    const QByteArray key = object.module() + ' ' + object.typeName();
+    auto it = m_defaults.find(key);
+    if (it == m_defaults.end()) {
+        QVariantMap defaults;
+        if (const std::unique_ptr<QObject> instance { Factory::create(object.typeName(), nullptr, object.module()) }) {
+            const QMetaObject *mo = instance->metaObject();
+            for (int i = 0; i < mo->propertyCount(); ++i) {
+                const QMetaProperty mp = mo->property(i);
+                if (mp.isReadable())
+                    defaults.insert(QString::fromLatin1(mp.name()), mp.read(instance.get()));
+            }
+        }
+        it = m_defaults.insert(key, defaults);
+    }
+    const QVariant defaultValue = it->value(QString::fromUtf8(property.name()));
+    const QVariant &value = property.value();
+    if (!defaultValue.isValid() || !value.isValid())
+        return false;
+    if (property.flags().testFlag(Property::IsEnumFlag)
+        || (defaultValue.metaType().flags() & (QMetaType::IsEnumeration | QMetaType::IsUnsignedEnumeration))) {
+        bool valueOk = false;
+        bool defaultOk = false;
+        return value.toInt(&valueOk) == defaultValue.toInt(&defaultOk) && valueOk && defaultOk;
+    }
+    if (value.metaType() == defaultValue.metaType())
+        return value == defaultValue;
+    QVariant converted = value;
+    return converted.convert(defaultValue.metaType()) && converted == defaultValue;
+}
+
+void Writer::writeValue(const Property &property, const QString &text)
+{
+    using Components = QmlExportOptions::ValueComponents;
+    const QVariant &value = property.value();
+    QList<std::pair<QLatin1StringView, QString>> components;
+    if (m_options.valueComponents != Components::Whole
+        && !(property.flags() & (Property::IsObjectRef | Property::IsObjectRefList))) {
+        switch (value.metaType().id()) {
+        case QMetaType::QVector2D: {
+            const QVector2D v = value.value<QVector2D>();
+            components = { { "x"_L1, number(v.x()) }, { "y"_L1, number(v.y()) } };
+            break;
+        }
+        case QMetaType::QVector3D: {
+            const QVector3D v = value.value<QVector3D>();
+            components = { { "x"_L1, number(v.x()) }, { "y"_L1, number(v.y()) }, { "z"_L1, number(v.z()) } };
+            break;
+        }
+        case QMetaType::QVector4D: {
+            const QVector4D v = value.value<QVector4D>();
+            components = { { "x"_L1, number(v.x()) }, { "y"_L1, number(v.y()) }, { "z"_L1, number(v.z()) },
+                           { "w"_L1, number(v.w()) } };
+            break;
+        }
+        case QMetaType::QQuaternion:
+            if (m_options.valueComponents == Components::Expanded) {
+                const QQuaternion q = value.value<QQuaternion>();
+                components = { { "x"_L1, number(q.x()) }, { "y"_L1, number(q.y()) }, { "z"_L1, number(q.z()) },
+                               { "scalar"_L1, number(q.scalar()) } };
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (components.isEmpty()) {
+        line() << property.name() << ": " << text << '\n';
+        return;
+    }
+    for (const auto &[component, componentValue] : std::as_const(components))
+        line() << property.name() << '.' << component << ": " << componentValue << '\n';
+}
+
+void Writer::writeProperties(const Object &object, const QByteArray &skip)
 {
     const QMetaObject *mo = object.metaObject();
     for (const Property &property : object.properties()) {
+        if (property.name() == skip)
+            continue;
         if (!isDottedQmlIdentifier(property.name())) {
             qCWarning(lcSceneDescV2Qml, "Skipping property '%s' on '%s': not a property name",
                       property.name().constData(), object.id().constData());
@@ -631,6 +904,8 @@ void Writer::writeProperties(const Object &object)
         }
         if (skipProperty(object, property))
             continue;
+        if (m_options.omitDefaultValues && isDefaultValue(object, property))
+            continue;
         if (property.value().metaType().id() == QMetaType::QEasingCurve) {
             // A grouped property: one line per parameter.
             writeEasing(QString::fromUtf8(property.name()), property.value().value<QEasingCurve>());
@@ -642,7 +917,7 @@ void Writer::writeProperties(const Object &object)
                     property.name().constData(), object.id().constData());
             continue;
         }
-        line() << property.name() << ": " << value << '\n';
+        writeValue(property, value);
     }
 }
 
@@ -852,9 +1127,18 @@ bool Writer::valueToQml(const Object &object, const Property &property, QString 
     case QMetaType::QByteArray:
         out = quoted(QString::fromUtf8(value.toByteArray()));
         return true;
-    case QMetaType::QColor:
-        out = QSSGQmlUtilities::colorToQml(value.value<QColor>());
+    case QMetaType::QColor: {
+        // A color literal has 8 bits per channel; finer colors (an asset's
+        // linear factors converted to sRGB, say) keep their precision.
+        const QColor color = value.value<QColor>();
+        if (!color.isValid() || QColor::fromRgba(color.rgba()) == color.toRgb()) {
+            out = quoted(color.name(QColor::HexArgb));
+        } else {
+            out = call(QLatin1StringView("Qt.rgba"), { number(color.redF()), number(color.greenF()),
+                                                       number(color.blueF()), number(color.alphaF()) });
+        }
         return true;
+    }
     case QMetaType::QVector2D: {
         const QVector2D v = value.value<QVector2D>();
         out = call(QLatin1StringView("Qt.vector2d"), { number(v.x()), number(v.y()) });
@@ -921,6 +1205,9 @@ bool Writer::valueToQml(const Object &object, const Property &property, QString 
                    { number(r.x()), number(r.y()), number(r.width()), number(r.height()) });
         return true;
     }
+    case QMetaType::QFont:
+        out = fontToQml(value.value<QFont>());
+        return true;
     default:
         break;
     }
@@ -964,6 +1251,48 @@ bool writeQml(const Component &component, QIODevice *device, const QmlExportOpti
         return false;
     QTextStream stream(device);
     return writeQml(component, stream, options);
+}
+
+QString writeAssetQml(const Component &component, const QString &sourceFile, const QDir &savePath,
+                      const QJsonObject &optionsObject, QStringList *generatedFiles)
+{
+    // Options come wrapped in an "options" object (balsam) or flat, as
+    // {"value": ...} objects or plain values.
+    QJsonObject options = optionsObject;
+    if (const auto it = options.constFind(QLatin1StringView("options")); it != options.constEnd())
+        options = it->toObject();
+    const auto option = [&options](QLatin1StringView name) {
+        const QJsonValue value = options.value(name);
+        return (value.isObject() ? value.toObject().value(QLatin1StringView("value")) : value).toBool();
+    };
+
+    QmlExportOptions qmlOptions;
+    qmlOptions.baseUrl = QUrl::fromLocalFile(savePath.absolutePath() + u'/');
+    qmlOptions.writeHeaderComment = false;
+    qmlOptions.omitDefaultValues = true;
+    qmlOptions.bindLayersToRoot = true;
+    qmlOptions.keyframeFileThreshold = option("useBinaryKeyframes"_L1) ? 1 : -1;
+    qmlOptions.manualTimelines = option("manualAnimations"_L1);
+    if (option("designStudioWorkarounds"_L1))
+        qmlOptions.valueComponents = QmlExportOptions::ValueComponents::ExpandedExceptQuaternions;
+    else if (option("expandValueComponents"_L1))
+        qmlOptions.valueComponents = QmlExportOptions::ValueComponents::Expanded;
+
+    const QString fileName = savePath.absoluteFilePath(
+            qmlComponentName(QFileInfo(sourceFile).completeBaseName()) + ".qml"_L1);
+    // A failed export leaves what was there before, not a partial file.
+    QSaveFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly))
+        return "Could not write to file: "_L1 + fileName;
+    if (!writeQml(component, &file, qmlOptions)) {
+        file.cancelWriting();
+        return "Nothing to write to "_L1 + fileName;
+    }
+    if (!file.commit())
+        return "Could not write to file: "_L1 + fileName;
+    if (generatedFiles)
+        generatedFiles->append(fileName);
+    return QString();
 }
 
 QString toQml(const Component &component, const QmlExportOptions &options)

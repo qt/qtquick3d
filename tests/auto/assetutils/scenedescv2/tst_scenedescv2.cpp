@@ -40,6 +40,7 @@
 #include <QtCore/qcborstreamwriter.h>
 #include <QtCore/qdatastream.h>
 #include <QtCore/qdir.h>
+#include <QtCore/qjsonobject.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qtemporarydir.h>
 #include <QtGui/qimage.h>
@@ -139,6 +140,12 @@ private slots:
     void qmlExportRejectsInvalidNames();
     void qmlExportLayers();
     void qmlExportSkipsCustomObjects();
+    void qmlExportAssetOptions_data();
+    void qmlExportAssetOptions();
+    void qmlExportAssetKeepsFileOnFailure();
+    void qmlExportDefaultFont();
+    void qmlExportMaterialVariants();
+    void qmlExportLayersWithoutRootId();
 
     // Phase 4: importers.
     void importerRoundTrip();
@@ -4121,6 +4128,199 @@ void tst_SceneDescV2::reloadImportRepushesReferences()
     QVERIFY(importer->reloadImport());
     QCOMPARE(instantiated, 2);
     QCOMPARE(groupRaw->liveObject()->property("target").value<QObject *>(), importer->liveObject());
+}
+
+// An asset as an importer describes it: a model below the root, a camera
+// and a timeline.
+static std::unique_ptr<Component> makeAssetScene()
+{
+    std::unique_ptr<Component> scene = makeTimelineScene();
+    Node *root = scene->roots().front();
+    auto material = std::make_unique<Resource>(QByteArrayLiteral("PrincipledMaterial"));
+    material->setId("material");
+    material->setProperty("metalness", 0.0); // the default
+    material->setProperty("baseColor", QColor::fromRgbF(0.25f, 0.5f, 0.75f, 1.0f));
+    scene->addResource(std::move(material));
+    auto model = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    model->setId("quad");
+    model->setProperty("position", QVariant::fromValue(QVector3D(2.5f, 0, 0)));
+    model->setProperty("rotation", QVariant::fromValue(QQuaternion::fromEulerAngles(0, 90, 0)));
+    model->setProperty("source", QUrl(QStringLiteral("#Rectangle")), Property::IsUrl);
+    model->setProperty("materials", QVariant::fromValue(QByteArrayList { "material" }), Property::IsObjectRefList);
+    root->addChild(std::move(model));
+    auto camera = std::make_unique<Node>(QByteArrayLiteral("PerspectiveCamera"));
+    camera->setId("camera");
+    root->addChild(std::move(camera));
+    scene->rebuildIndex();
+    return scene;
+}
+
+void tst_SceneDescV2::qmlExportAssetOptions_data()
+{
+    QTest::addColumn<QString>("option");
+    QTest::addColumn<QStringList>("present");
+    QTest::addColumn<QStringList>("absent");
+    QTest::newRow("defaults") << QString()
+                              << QStringList { "position: Qt.vector3d(2.5, 0, 0)", "layers: root.layers",
+                                               "framesPerSecond: 30", "enabled: true",
+                                               "baseColor: Qt.rgba(" }
+                              << QStringList { "metalness:", "timelineMap" };
+    QTest::newRow("expandValueComponents")
+            << QStringLiteral("expandValueComponents") << QStringList { "position.x: 2.5", "rotation.x:" }
+            << QStringList { "Qt.vector3d(2.5" };
+    QTest::newRow("designStudioWorkarounds")
+            << QStringLiteral("designStudioWorkarounds")
+            << QStringList { "position.x: 2.5", "rotation: Qt.quaternion(" } << QStringList { "rotation.x:" };
+    QTest::newRow("manualAnimations")
+            << QStringLiteral("manualAnimations")
+            << QStringList { "property var timelineMap: ({ \"tl\": tl })", "property var timelineList: [tl]" }
+            << QStringList {};
+}
+
+// A failed export leaves the previous file as it was rather than truncated.
+void tst_SceneDescV2::qmlExportAssetKeepsFileOnFailure()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("My_quad.qml"));
+    {
+        QFile previous(path);
+        QVERIFY(previous.open(QIODevice::WriteOnly));
+        previous.write("// previous export\n");
+    }
+
+    Component empty;
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Nothing to export.*")));
+    const QString error = writeAssetQml(empty, QStringLiteral("/assets/my quad.gltf"), QDir(dir.path()), {});
+    QVERIFY(!error.isEmpty());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("// previous export\n"));
+}
+
+// A default font has a percentage spacing of 0, meaning none; nothing to warn
+// about.
+void tst_SceneDescV2::qmlExportDefaultFont()
+{
+    Component scene;
+    auto nodePtr = std::make_unique<Node>(QByteArrayLiteral("Text3D"));
+    nodePtr->setProperty("font", QFont(QStringLiteral("Arial")));
+    scene.addRoot(std::move(nodePtr));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("letter spacing")));
+    const QString qml = toQml(scene);
+    QVERIFY2(qml.contains(u"Arial"), qPrintable(qml));
+}
+
+// The importer options that shape the component balsam writes for an asset.
+void tst_SceneDescV2::qmlExportAssetOptions()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+    QFETCH(QString, option);
+    QFETCH(QStringList, present);
+    QFETCH(QStringList, absent);
+
+    QJsonObject options;
+    if (!option.isEmpty())
+        options.insert(option, QJsonObject { { QStringLiteral("value"), true } });
+    std::unique_ptr<Component> scene = makeAssetScene();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QStringList generated;
+    const QString error = writeAssetQml(*scene, QStringLiteral("/assets/my quad.gltf"), QDir(dir.path()),
+                                        QJsonObject { { QStringLiteral("options"), options } }, &generated);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(generated, QStringList { dir.filePath(QStringLiteral("My_quad.qml")) });
+    QFile file(generated.first());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString qml = QString::fromUtf8(file.readAll());
+    for (const QString &text : std::as_const(present))
+        QVERIFY2(qml.contains(text), qPrintable(text + u'\n' + qml));
+    for (const QString &text : std::as_const(absent))
+        QVERIFY2(!qml.contains(text), qPrintable(text + u'\n' + qml));
+    // A camera's layers are the ones it renders.
+    QCOMPARE(qml.count(QLatin1StringView("layers: root.layers")), 2);
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData("import QtQuick3D\nimport \".\" as Asset\nView3D { Asset.My_quad { } }",
+                      QUrl::fromLocalFile(dir.filePath(QStringLiteral("view.qml"))));
+    std::unique_ptr<QObject> view(component.create());
+    QVERIFY2(view, qPrintable(component.errorString() + u'\n' + qml));
+    QObject *model = view->findChild<QObject *>(QStringLiteral("quad"), Qt::FindChildrenRecursively);
+    if (!model) {
+        for (QObject *object : view->findChildren<QObject *>()) {
+            if (QByteArrayView(object->metaObject()->className()) == "QQuick3DModel")
+                model = object;
+        }
+    }
+    QVERIFY(model);
+    QCOMPARE(model->property("position").value<QVector3D>(), QVector3D(2.5f, 0, 0));
+}
+
+// Without an id on the root there is nothing to bind the layers to.
+void tst_SceneDescV2::qmlExportLayersWithoutRootId()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    std::unique_ptr<Component> scene = makeAssetScene();
+    scene->roots().front()->setId(QByteArray());
+    scene->rebuildIndex();
+    QmlExportOptions options;
+    options.bindLayersToRoot = true;
+    const QString qml = toQml(*scene, options);
+    QVERIFY2(!qml.contains(QLatin1StringView("layers:")), qPrintable(qml));
+}
+
+// Variants recorded in metadata select a model's materials.
+void tst_SceneDescV2::qmlExportMaterialVariants()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    std::unique_ptr<Component> scene = makeAssetScene();
+    for (const char *id : { "red", "blue" }) {
+        auto material = std::make_unique<Resource>(QByteArrayLiteral("PrincipledMaterial"));
+        material->setId(id);
+        material->setProperty("baseColor", QColor(QString::fromLatin1(id)));
+        scene->addResource(std::move(material));
+    }
+    Node *root = scene->roots().front();
+    root->setMetadata({ { QStringLiteral("materialVariants"), QStringList { "Red", "Blue" } } });
+    auto *quad = static_cast<Node *>(scene->objectById("quad"));
+    quad->setMetadata({ { QStringLiteral("variantMaterials"),
+                          QVariantMap { { QStringLiteral("Red"), QStringList { "red" } },
+                                        { QStringLiteral("Blue"), QStringList { "blue" } } } } });
+    scene->rebuildIndex();
+
+    QmlExportOptions options;
+    options.writeHeaderComment = false;
+    const QString qml = toQml(*scene, options);
+    QVERIFY2(qml.contains(QLatin1StringView("readonly property list<string> materialVariants: [\"Red\", \"Blue\"]")),
+             qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("property string materialVariant: \"\"")), qPrintable(qml));
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(qml.toUtf8(), QUrl());
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object, qPrintable(component.errorString() + u'\n' + qml));
+    QObject *model = nullptr;
+    for (QObject *child : object->findChildren<QObject *>()) {
+        if (QByteArrayView(child->metaObject()->className()) == "QQuick3DModel")
+            model = child;
+    }
+    QVERIFY(model);
+    const auto baseColor = [model]() {
+        QQmlListReference materials(model, "materials");
+        return materials.count() == 1 ? materials.at(0)->property("baseColor").value<QColor>() : QColor();
+    };
+    QCOMPARE(baseColor(), QColor::fromRgbF(0.25f, 0.5f, 0.75f, 1.0f));
+    object->setProperty("materialVariant", QStringLiteral("Blue"));
+    QCOMPARE(baseColor(), QColor(Qt::blue));
+    object->setProperty("materialVariant", QStringLiteral("Red"));
+    QCOMPARE(baseColor(), QColor(Qt::red));
 }
 
 void tst_SceneDescV2::qmlExportTimeline()

@@ -909,7 +909,28 @@ void readValue(QCborStreamReader &reader, Property &property)
 // Factory
 // -----------------------------------------------------------------------------
 
-static QQmlType lookupType(const QByteArray &typeName, const QByteArray &module)
+// Registers the types of a module whose library is linked in, as importing
+// it would, so that types resolve without a QML engine (when exporting QML
+// from a tool, say). Returns false if that was tried before.
+static bool registerLinkedModule(const QByteArray &module)
+{
+    static QMutex mutex;
+    static QSet<QByteArray> tried;
+    {
+        QMutexLocker locker(&mutex);
+        if (tried.contains(module))
+            return false;
+        tried.insert(module);
+    }
+    // Registered already (by an engine importing it): registering again
+    // only warns about every type.
+    const QString uri = QString::fromUtf8(module);
+    if (QQmlMetaType::typeModule(uri, QTypeRevision()))
+        return false;
+    return QQmlMetaType::qmlRegisterModuleTypes(uri);
+}
+
+static QQmlType lookupTypeRegistered(const QByteArray &typeName, const QByteArray &module)
 {
     const QString name = QString::fromUtf8(typeName);
     const QHashedStringRef nameRef(name.constData(), name.size());
@@ -928,6 +949,14 @@ static QQmlType lookupType(const QByteArray &typeName, const QByteArray &module)
     // the type.
     const QQmlType any = QQmlMetaType::qmlType(nameRef, QHashedStringRef(), QTypeRevision());
     return any.isComposite() ? QQmlType() : any;
+}
+
+static QQmlType lookupType(const QByteArray &typeName, const QByteArray &module)
+{
+    QQmlType type = lookupTypeRegistered(typeName, module);
+    if (!type.isValid() && registerLinkedModule(module.isEmpty() ? QByteArrayLiteral("QtQuick3D") : module))
+        type = lookupTypeRegistered(typeName, module);
+    return type;
 }
 
 const QMetaObject *Factory::resolveMetaObject(const QByteArray &typeName, const QByteArray &module)
