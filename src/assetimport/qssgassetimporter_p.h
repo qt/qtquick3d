@@ -33,6 +33,10 @@ namespace QSSGSceneDesc {
 struct Scene;
 }
 
+namespace QSSGSceneDescV2 {
+class Component;
+}
+
 class Q_QUICK3DASSETIMPORT_EXPORT QSSGAssetImporter : public QObject
 {
     Q_OBJECT
@@ -53,6 +57,17 @@ public:
     virtual QString import(const QUrl &url,
                            const QJsonObject &options,
                            QSSGSceneDesc::Scene &scene) = 0;
+    // Builds the asset as a v2 scene description into component, which is
+    // empty. Returns an empty string on success, the error otherwise.
+    virtual QString import(const QUrl &url,
+                           const QJsonObject &options,
+                           QSSGSceneDescV2::Component &component)
+    {
+        Q_UNUSED(url);
+        Q_UNUSED(options);
+        Q_UNUSED(component);
+        return QStringLiteral("%1 does not build a v2 scene description").arg(name());
+    }
 };
 
 QT_END_NAMESPACE

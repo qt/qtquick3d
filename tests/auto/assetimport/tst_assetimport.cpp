@@ -6,6 +6,7 @@
 #include <QDebug>
 #include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedesc_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
 #include <QDir>
 #include <QByteArray>
@@ -30,6 +31,8 @@ private slots:
     void cleanupTestCase();
     void importFile_data();
     void importFile();
+    void importDescription_data();
+    void importDescription();
     void meshLevelsOfDetailForUnweldedMesh_data();
     void meshLevelsOfDetailForUnweldedMesh();
     void idsDoNotLeakBetweenAssets();
@@ -99,6 +102,45 @@ void tst_assetimport::importFile()
     }
 
     QCOMPARE(realResult, result);
+}
+
+void tst_assetimport::importDescription_data()
+{
+    QTest::addColumn<QString>("extension");
+    for (const char *extension : { "fbx", "dae", "obj", "stl", "ply" })
+        QTest::newRow(extension) << QString::fromLatin1(extension);
+}
+
+// The Assimp importer builds a v2 description, with the mesh data carried
+// in it
+void tst_assetimport::importDescription()
+{
+    QFETCH(QString, extension);
+
+    QSSGAssetImportManager importManager;
+    const QString file = QFINDTESTDATA("resources/cube_scene." + extension);
+    QVERIFY(!file.isEmpty());
+
+    QSSGSceneDescV2::Component component;
+    QString error;
+    const auto importState = importManager.importFile(QUrl::fromLocalFile(file), component, {}, &error);
+    if (importState == QSSGAssetImportManager::ImportState::Unsupported)
+        QSKIP("Unsupported format");
+    QVERIFY2(importState == QSSGAssetImportManager::ImportState::Success, qPrintable(error));
+
+    QCOMPARE(component.roots().size(), 1u);
+    int models = 0;
+    component.forEachObject([&](QSSGSceneDescV2::Object *object) {
+        if (object->typeName() != "Model")
+            return;
+        ++models;
+        const QSSGSceneDescV2::Property *source = object->property("source");
+        QVERIFY(source);
+        const QUrl url = source->value().toUrl();
+        QVERIFY2(QSSGSceneDescV2::Component::isPayloadUrl(url), qPrintable(url.toString()));
+        QVERIFY(!component.payload(QSSGSceneDescV2::Component::payloadName(url)).isEmpty());
+    });
+    QVERIFY(models > 0);
 }
 
 // Simplification can only collapse an edge when the faces around it share its

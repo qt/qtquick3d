@@ -106,10 +106,7 @@ QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUr
     return importFile(url, scene, {}, error);
 }
 
-QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,
-                                                                       QSSGSceneDesc::Scene &scene,
-                                                                       const QJsonObject &options,
-                                                                       QString *error)
+QSSGAssetImporter *QSSGAssetImportManager::importerForUrl(const QUrl &url, QString *error) const
 {
     // Anything that is not a local file or a resource has to have its
     // extension taken from the path rather than from the serialized URL, or a
@@ -118,13 +115,40 @@ QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUr
 
     const auto extension = QFileInfo(filePath).suffix().toLower();
     auto importer = m_extensionsMap.value(extension, nullptr);
-    if (!importer) {
-        if (error)
-            *error = QStringLiteral("unsupported file extension %1").arg(extension);
+    if (!importer && error)
+        *error = QStringLiteral("unsupported file extension %1").arg(extension);
+    return importer;
+}
+
+QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,
+                                                                       QSSGSceneDesc::Scene &scene,
+                                                                       const QJsonObject &options,
+                                                                       QString *error)
+{
+    auto importer = importerForUrl(url, error);
+    if (!importer)
         return ImportState::Unsupported;
-    }
 
     const auto ret = importer->import(url, options, scene);
+    if (!ret.isEmpty()) {
+        if (error)
+            *error = ret;
+        return ImportState::IoError;
+    }
+
+    return ImportState::Success;
+}
+
+QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,
+                                                                       QSSGSceneDescV2::Component &component,
+                                                                       const QJsonObject &options,
+                                                                       QString *error)
+{
+    auto importer = importerForUrl(url, error);
+    if (!importer)
+        return ImportState::Unsupported;
+
+    const auto ret = importer->import(url, options, component);
     if (!ret.isEmpty()) {
         if (error)
             *error = ret;

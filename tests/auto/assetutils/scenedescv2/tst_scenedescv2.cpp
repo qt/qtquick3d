@@ -35,11 +35,13 @@
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2keyframes_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2qml_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
 #include <QtCore/qeasingcurve.h>
 
 #include <QtCore/qcborstreamwriter.h>
 #include <QtCore/qdatastream.h>
 #include <QtCore/qdir.h>
+#include <QtCore/qjsonarray.h>
 #include <QtCore/qjsonobject.h>
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qtemporarydir.h>
@@ -180,6 +182,8 @@ private slots:
     void removeObjects();
     void insertChildAndOldValue();
     void cloneSubtree();
+    void editDeleteJointDropsSkin();
+    void editTexturePayloadName();
 
     // Keyframe animation
     void keyframeGroupRoundTrip();
@@ -3532,6 +3536,101 @@ void tst_SceneDescV2::insertChildAndOldValue()
     QCOMPARE(changes[1].first, QByteArray("castsShadows"));
     QVERIFY(!changes[1].second.isValid());
     QCOMPARE(bNode->property("opacity")->value(), QVariant(0.25f));
+}
+
+// Deleting a joint through the edit list would leave the skin's joints and
+// inverse bind poses out of step, so the skin goes; deleting a model takes
+// the skin and morph targets only it used with it.
+void tst_SceneDescV2::editDeleteJointDropsSkin()
+{
+    Component scene;
+    auto rootPtr = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    rootPtr->setId("root");
+    for (const char *joint : { "bone1", "bone2" }) {
+        auto jointPtr = std::make_unique<Node>(QByteArrayLiteral("Node"));
+        jointPtr->setId(joint);
+        jointPtr->setObjectName(joint);
+        rootPtr->addChild(std::move(jointPtr));
+    }
+    auto modelPtr = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    modelPtr->setId("body");
+    modelPtr->setObjectName("body");
+    modelPtr->setProperty("skin", QByteArray("skin"), Property::IsObjectRef);
+    rootPtr->addChild(std::move(modelPtr));
+    auto facePtr = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    facePtr->setId("face");
+    facePtr->setObjectName("face");
+    facePtr->setProperty("morphTargets", QVariant::fromValue(QByteArrayList{ "smile" }), Property::IsObjectRefList);
+    rootPtr->addChild(std::move(facePtr));
+    scene.addRoot(std::move(rootPtr));
+    auto skinPtr = std::make_unique<Resource>(QByteArrayLiteral("Skin"));
+    skinPtr->setId("skin");
+    skinPtr->setProperty("joints", QVariant::fromValue(QByteArrayList{ "bone1", "bone2" }), Property::IsObjectRefList);
+    skinPtr->setProperty("inverseBindPoses", QVariant::fromValue(QList<QMatrix4x4>{ QMatrix4x4(), QMatrix4x4() }));
+    scene.addResource(std::move(skinPtr));
+    auto smilePtr = std::make_unique<Resource>(QByteArrayLiteral("MorphTarget"));
+    smilePtr->setId("smile");
+    scene.addResource(std::move(smilePtr));
+    // The morph target is animated, which does not keep it.
+    auto timelinePtr = std::make_unique<Resource>(QByteArrayLiteral("Timeline"));
+    timelinePtr->setId("timeline");
+    timelinePtr->setModule("QtQuick.Timeline");
+    Resource *timeline = scene.addResource(std::move(timelinePtr));
+    auto weightPtr = std::make_unique<KeyframeGroup>();
+    weightPtr->setTargetId("smile");
+    weightPtr->setTargetProperty("weight");
+    weightPtr->setKeys({ { 0.0, 0.0, {}, false }, { 1000.0, 1.0, {}, false } });
+    timeline->addOwned("keyframeGroups", std::move(weightPtr));
+    scene.rebuildIndex();
+
+    const auto deletion = [](const char *type, const char *name) {
+        QJsonObject entry { { QStringLiteral("command"), QStringLiteral("delete") },
+                            { QStringLiteral("type"), QString::fromLatin1(type) },
+                            { QStringLiteral("name"), QString::fromLatin1(name) } };
+        return QJsonObject { { QStringLiteral("editList"), QJsonArray { entry } } };
+    };
+
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("skin 'skin' loses a joint.*")));
+    applyEdit(scene, deletion("Transform", "bone2"), QString());
+    QCOMPARE(scene.objectById("skin"), nullptr);
+    Object *body = scene.objectById("body");
+    QVERIFY(body);
+    QVERIFY(!body->property("skin") || body->property("skin")->value().toByteArray().isEmpty());
+
+    applyEdit(scene, deletion("Model", "face"), QString());
+    QCOMPARE(scene.objectById("face"), nullptr);
+    QCOMPARE(scene.objectById("smile"), nullptr);
+    QCOMPARE(scene.resources().size(), size_t(1));
+    QVERIFY(timeline->ownedObjects("keyframeGroups").empty());
+}
+
+// A texture file named with characters a payload name cannot have is
+// carried under a cleaned name that its source refers to.
+void tst_SceneDescV2::editTexturePayloadName()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile image(dir.filePath(QStringLiteral("wood#2%.png")));
+    QVERIFY(image.open(QIODevice::WriteOnly));
+    image.write(QByteArrayLiteral("image"));
+    image.close();
+
+    Component scene;
+    const QJsonObject changes {
+        { QStringLiteral("editList"),
+          QJsonArray { QJsonObject { { QStringLiteral("command"), QStringLiteral("add") },
+                                     { QStringLiteral("type"), QStringLiteral("Texture") },
+                                     { QStringLiteral("name"), QStringLiteral("wood") },
+                                     { QStringLiteral("source"),
+                                       QJsonObject { { QStringLiteral("url"), QStringLiteral("wood#2%.png") } } } } } }
+    };
+    applyEdit(scene, changes, dir.path());
+
+    QCOMPARE(scene.resources().size(), size_t(1));
+    const Property *source = scene.resources().front()->property("source");
+    QVERIFY(source);
+    QCOMPARE(source->value().toUrl(), Component::payloadUrl(QStringLiteral("maps/wood_2_.png")));
+    QCOMPARE(scene.payload(QStringLiteral("maps/wood_2_.png")), QByteArrayLiteral("image"));
 }
 
 // clone() yields a detached deep copy that can be made unique and added

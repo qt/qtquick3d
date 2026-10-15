@@ -155,6 +155,50 @@ QString qmlComponentName(const QString &name)
     return result;
 }
 
+QByteArray ImportNames::id(const QString &name)
+{
+    QByteArray id = qmlId(name).toUtf8();
+    if (id.isEmpty())
+        id = QByteArrayLiteral("node");
+    QByteArray candidate = id;
+    for (int n = 1; m_ids.contains(candidate); ++n)
+        candidate = id + QByteArray::number(n);
+    m_ids.insert(candidate);
+    return candidate;
+}
+
+static QString payloadStem(const QString &name)
+{
+    QString stem = name;
+    for (QChar &ch : stem) {
+        if (!(ch.isLetterOrNumber() && ch.unicode() < 128) && ch != u'_' && ch != u'-' && ch != u'.')
+            ch = u'_';
+    }
+    while (stem.startsWith(u'.'))
+        stem.remove(0, 1);
+    if (stem.isEmpty())
+        stem = QStringLiteral("data");
+    return stem;
+}
+
+QString payloadFileName(const QString &base, const QString &suffix)
+{
+    return suffix.isEmpty() ? payloadStem(base) : payloadStem(base) + u'.' + payloadStem(suffix);
+}
+
+QString ImportNames::payload(const QString &folder, const QString &base, const QString &extension)
+{
+    const QString stem = payloadStem(base);
+    // The extension comes from the asset too (a format hint, a MIME type)
+    const QString suffix = extension.startsWith(u'.') ? extension.sliced(1) : extension;
+    const QString cleanExtension = suffix.isEmpty() ? QString() : u'.' + payloadStem(suffix);
+    QString name = folder + stem + cleanExtension;
+    for (int n = 1; m_payloads.contains(name.toLower()); ++n)
+        name = folder + stem + QString::number(n) + cleanExtension;
+    m_payloads.insert(name.toLower());
+    return name;
+}
+
 } // namespace QSSGSceneDescV2
 
 QT_END_NAMESPACE

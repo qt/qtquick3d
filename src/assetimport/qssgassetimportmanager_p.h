@@ -32,6 +32,7 @@ QT_BEGIN_NAMESPACE
 class QSSGAssetImporter;
 class QQuick3DNode;
 namespace QSSGSceneDesc { struct Scene; }
+namespace QSSGSceneDescV2 { class Component; }
 
 struct QSSGAssetImporterPluginInfo
 {
@@ -74,12 +75,18 @@ public:
                            QSSGSceneDesc::Scene &scene,
                            const QJsonObject &options = QJsonObject(),
                            QString *error = nullptr);
+    ImportState importFile(const QUrl &url,
+                           QSSGSceneDescV2::Component &component,
+                           const QJsonObject &options = QJsonObject(),
+                           QString *error = nullptr);
     QJsonObject getOptionsForFile(const QString &filename);
     PluginOptionMaps getAllOptions() const;
     QHash<QString, QStringList> getSupportedExtensions() const;
     QList<QSSGAssetImporterPluginInfo> getImporterPluginInfos() const;
 
 private:
+    QSSGAssetImporter *importerForUrl(const QUrl &url, QString *error) const;
+
     QVector<QSSGAssetImporter *> m_assetImporters;
     QMap<QString, QSSGAssetImporter *> m_extensionsMap;
 };

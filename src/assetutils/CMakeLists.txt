@@ -18,6 +18,7 @@ qt_internal_add_qml_module(Quick3DAssetUtils
         qssgscenedescv2serialization_p.h
         qssgscenedescv2qml.cpp qssgscenedescv2qml_p.h
         qssgscenedescv2names.cpp qssgscenedescv2names_p.h
+        qssgscenedescv2edit.cpp qssgscenedescv2edit_p.h
         qssgqmlutilities.cpp qssgqmlutilities_p.h
         qssgsceneedit.cpp qssgsceneedit_p.h
         qssgrtutilities.cpp qssgrtutilities_p.h
