@@ -26,7 +26,6 @@ public:
     QJsonObject importOptions() const override;
     QString import(const QString &sourceFile, const QDir &savePath, const QJsonObject &options,
                    QStringList *generatedFiles) override;
-    QString import(const QUrl &sourceFile, const QJsonObject &options, QSSGSceneDesc::Scene &scene) override;
     QString import(const QUrl &sourceFile, const QJsonObject &options,
                    QSSGSceneDescV2::Component &component) override;
 

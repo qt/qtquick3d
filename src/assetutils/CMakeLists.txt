@@ -11,7 +11,6 @@ qt_internal_add_qml_module(Quick3DAssetUtils
         QtQuick3D/auto
     SOURCES
         qtquick3dassetutilsglobal_p.h
-        qssgscenedesc.cpp qssgscenedesc_p.h
         qssgscenedescv2.cpp qssgscenedescv2_p.h
         qssgscenedescv2sync.cpp qssgscenedescv2sync_p.h
         qssgscenedescv2keyframes.cpp qssgscenedescv2keyframes_p.h
@@ -19,9 +18,6 @@ qt_internal_add_qml_module(Quick3DAssetUtils
         qssgscenedescv2qml.cpp qssgscenedescv2qml_p.h
         qssgscenedescv2names.cpp qssgscenedescv2names_p.h
         qssgscenedescv2edit.cpp qssgscenedescv2edit_p.h
-        qssgqmlutilities.cpp qssgqmlutilities_p.h
-        qssgsceneedit.cpp qssgsceneedit_p.h
-        qssgrtutilities.cpp qssgrtutilities_p.h
         qquick3druntimeloader.cpp qquick3druntimeloader_p.h
     DEFINES
         QT_BUILD_QUICK3DASSETUTILS_LIB

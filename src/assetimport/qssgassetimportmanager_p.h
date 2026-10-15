@@ -31,7 +31,6 @@ QT_BEGIN_NAMESPACE
 
 class QSSGAssetImporter;
 class QQuick3DNode;
-namespace QSSGSceneDesc { struct Scene; }
 namespace QSSGSceneDescV2 { class Component; }
 
 struct QSSGAssetImporterPluginInfo
@@ -66,13 +65,6 @@ public:
                            QString *error = nullptr);
     ImportState importFile(const QString &filename,
                            const QDir &outputPath,
-                           const QJsonObject &options = QJsonObject(),
-                           QString *error = nullptr);
-    ImportState importFile(const QUrl &url,
-                           QSSGSceneDesc::Scene &scene,
-                           QString *error = nullptr);
-    ImportState importFile(const QUrl &url,
-                           QSSGSceneDesc::Scene &scene,
                            const QJsonObject &options = QJsonObject(),
                            QString *error = nullptr);
     ImportState importFile(const QUrl &url,

@@ -29,35 +29,8 @@ void Q_QUICK3DASSETUTILS_EXPORT qml_register_types_QtQuick3D_AssetUtils();
 
 class QQuick3DObject;
 
-// Key used by QSSRtObjectMap for runtime object lookup.
-//
-// Only 'name' participates in operator== and qHash, so QMultiHash buckets
-// are partitioned by name. The 'path' field is intentionally excluded from
-// hash/equality to enable a two-phase lookup: first retrieve all entries
-// with a matching name via equal_range(), then filter by 'path' manually.
-// Do NOT add 'path' to operator== or qHash — that would break the path-based
-// lookup in QQuick3DRuntimeLoader::query().
-class QSSGRuntimeObjectNameKey
-{
-public:
-    QString name;
-    QString path;
-
-    friend bool operator==(const QSSGRuntimeObjectNameKey &lhs, const QSSGRuntimeObjectNameKey &rhs) noexcept
-    {
-        return lhs.name == rhs.name;
-    }
-
-    friend size_t qHash(const QSSGRuntimeObjectNameKey &key, size_t seed = 0) noexcept
-    {
-        return qHash(key.name, seed);
-    }
-
-};
-
 using QSSGRuntimeObjectTypeKey = QSSGRenderGraphObject::BaseType;
 
-using QSSGRuntimeObjectNameMap = QMultiHash<QSSGRuntimeObjectNameKey, QPointer<QQuick3DObject>>;
 using QSSGRuntimeObjectTypeMap = QMultiHash<QSSGRuntimeObjectTypeKey, QPointer<QQuick3DObject>>;
 
 QT_END_NAMESPACE

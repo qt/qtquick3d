@@ -29,10 +29,6 @@ QT_BEGIN_NAMESPACE
 
 class QQuick3DNode;
 
-namespace QSSGSceneDesc {
-struct Scene;
-}
-
 namespace QSSGSceneDescV2 {
 class Component;
 }
@@ -54,9 +50,6 @@ public:
                            const QDir &savePath,
                            const QJsonObject &options,
                            QStringList *generatedFiles = nullptr) = 0;
-    virtual QString import(const QUrl &url,
-                           const QJsonObject &options,
-                           QSSGSceneDesc::Scene &scene) = 0;
     // Builds the asset as a v2 scene description into component, which is
     // empty. Returns an empty string on success, the error otherwise.
     virtual QString import(const QUrl &url,

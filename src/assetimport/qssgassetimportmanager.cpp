@@ -99,13 +99,6 @@ QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QSt
     return ImportState::Success;
 }
 
-QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,
-                                                                       QSSGSceneDesc::Scene &scene,
-                                                                       QString *error)
-{
-    return importFile(url, scene, {}, error);
-}
-
 QSSGAssetImporter *QSSGAssetImportManager::importerForUrl(const QUrl &url, QString *error) const
 {
     // Anything that is not a local file or a resource has to have its
@@ -118,25 +111,6 @@ QSSGAssetImporter *QSSGAssetImportManager::importerForUrl(const QUrl &url, QStri
     if (!importer && error)
         *error = QStringLiteral("unsupported file extension %1").arg(extension);
     return importer;
-}
-
-QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,
-                                                                       QSSGSceneDesc::Scene &scene,
-                                                                       const QJsonObject &options,
-                                                                       QString *error)
-{
-    auto importer = importerForUrl(url, error);
-    if (!importer)
-        return ImportState::Unsupported;
-
-    const auto ret = importer->import(url, options, scene);
-    if (!ret.isEmpty()) {
-        if (error)
-            *error = ret;
-        return ImportState::IoError;
-    }
-
-    return ImportState::Success;
 }
 
 QSSGAssetImportManager::ImportState QSSGAssetImportManager::importFile(const QUrl &url,

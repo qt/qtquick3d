@@ -87,14 +87,6 @@ QString GltfImporter::import(const QUrl &url, const QJsonObject &options, QSSGSc
     return QString();
 }
 
-QString GltfImporter::import(const QUrl &url, const QJsonObject &options, QSSGSceneDesc::Scene &scene)
-{
-    Q_UNUSED(url)
-    Q_UNUSED(options)
-    Q_UNUSED(scene)
-    return QStringLiteral("The glTF importer builds a v2 scene description only");
-}
-
 QString GltfImporter::import(const QString &sourceFile, const QDir &savePath, const QJsonObject &options,
                              QStringList *generatedFiles)
 {
