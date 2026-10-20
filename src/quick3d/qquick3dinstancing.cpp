@@ -31,6 +31,9 @@ QT_BEGIN_NAMESPACE
     In addition, it is possible to use a \l {ParticleSystem3D}{particle system} to define an
     instancing table by using the \l{ModelParticle3D::instanceTable}{ModelParticle3D.instanceTable}
     property.
+
+    It is also possible to generate instancing data on the GPU by using \l ShaderInstancing together
+    with \l CustomMaterial.
 */
 
 /*!
@@ -1085,6 +1088,157 @@ int QQuick3DFileInstancing::writeToBinaryFile(QIODevice *out)
 int QQuick3DFileInstancing::instanceCount() const
 {
     return m_instanceCount;
+}
+
+/*!
+    \qmltype ShaderInstancing
+    \inherits Instancing
+    \inqmlmodule QtQuick3D
+    \since 6.13
+    \brief GPU-generated instancing without an instance table.
+
+    Renders a number of instances of a model without any per-instance data.
+
+    This is for the case where the per-instance data can be produced by the
+    vertex shader, e.g. by reading a storage buffer written by a compute shader.
+    This type only specifies the number of instances to render, using the
+    \l instanceCount property:
+
+    \badcode
+    Model {
+        source: "#Rectangle"
+        instancing: ShaderInstancing { instanceCount: 100000 }
+        materials: CustomMaterial {
+            vertexShader: "myplacement.vert"
+        }
+    }
+    \endcode
+
+    where \c myplacement.vert sets the transform for each instance itself:
+
+    \badcode
+    void MAIN()
+    {
+        INSTANCE_TRANSFORM[3].xyz = myPositions[INSTANCE_INDEX];
+    }
+    \endcode
+
+    \c INSTANCE_TRANSFORM is a \c mat4, starting out as the identity. It plays
+    the part of an instance table's per-instance transform: it is applied
+    after \c MAIN, together with the model's own transform, which is split
+    around it in the same way as with an instance table (see
+    \l{Model::instanceRoot}{instanceRoot}). It is applied after morphing and
+    skinning too, so animated models work as with an instance table.
+    \c VERTEX is in the model's own coordinates, as without instancing.
+
+    \c INSTANCE_TRANSFORM only has an effect in the vertex shader of a shaded
+    material. An unshaded material writes \c POSITION itself. There,
+    \c MODEL_MATRIX is the part of the model transform that goes before the
+    instance transform, and \c MODELVIEWPROJECTION_MATRIX includes the part
+    that goes after it:
+
+    \badcode
+    POSITION = MODELVIEWPROJECTION_MATRIX * myInstanceTransform * MODEL_MATRIX * vec4(VERTEX, 1.0);
+    \endcode
+
+    ShaderInstancing can also be used on a model whose geometry is an
+    \l IndirectShaderGeometry. The instance count then comes from the draw
+    command in the IndirectShaderGeometry's buffer, and \l instanceCount is
+    ignored:
+
+    \badcode
+    Model {
+        geometry: IndirectShaderGeometry { buffer: drawArgs }
+        instancing: ShaderInstancing { }
+        materials: CustomMaterial {
+            vertexShader: "myplacement.vert"
+        }
+    }
+    \endcode
+
+    Without ShaderInstancing, an IndirectShaderGeometry still draws the number
+    of instances given by its draw command, and \c INSTANCE_INDEX is
+    available, but there is no \c INSTANCE_TRANSFORM.
+
+    \note \c INSTANCE_INDEX is the only instancing keyword available here.
+    \c INSTANCE_COLOR, \c INSTANCE_DATA, \c INSTANCE_MODEL_MATRIX,
+    \c INSTANCE_MODELVIEWPROJECTION_MATRIX and \c INSTANCE_NORMAL_MATRIX only
+    exist when there is an instance table, so a shader using them will fail
+    to compile.
+
+    \note Instances are not frustum culled, since the renderer cannot know
+    where the vertex shader puts them. The model is always drawn, unless
+    \l{Instancing::shadowBoundsMinimum}{shadowBoundsMinimum} and
+    \l{Instancing::shadowBoundsMaximum}{shadowBoundsMaximum} are set, in
+    which case those bounds are used for culling. For the same reason an
+    auto-fitted shadow camera only sees the model's own bounds, so the shadow
+    bounds have to be set by hand.
+
+    \note \l{Instancing::depthSortingEnabled}{depthSortingEnabled} and instance
+    level of detail both read per-instance data on the CPU, so they have
+    nothing to work from and do nothing. For the same reason, the model cannot
+    be \l{Model::pickable}{picked}. An application needing any of these must
+    implement it in its own shader.
+    \l{Instancing::hasTransparency}{hasTransparency} is ignored: as without
+    instancing, the CustomMaterial's
+    \l{CustomMaterial::sourceBlend}{sourceBlend} and
+    \l{CustomMaterial::destinationBlend}{destinationBlend} determine whether
+    the model is transparent.
+
+    \note Motion vectors do not take \c INSTANCE_TRANSFORM into account, so
+    effects relying on them, such as temporal anti-aliasing, will not work
+    properly. Consider setting \l{Model::motionVectorEnabled}{motionVectorEnabled}
+    to \c false on the model.
+
+    \sa Instancing, InstanceList, IndirectShaderGeometry, CustomMaterial
+*/
+
+/*!
+    \qmlproperty int ShaderInstancing::instanceCount
+
+    The number of instances to draw.
+
+    This property is ignored when the model's geometry is an
+    \l IndirectShaderGeometry, whose buffer provides the instance count.
+*/
+
+QQuick3DShaderInstancing::QQuick3DShaderInstancing(QQuick3DObject *parent)
+    : QQuick3DInstancing(parent)
+{
+}
+
+QQuick3DShaderInstancing::~QQuick3DShaderInstancing() { }
+
+int QQuick3DShaderInstancing::instanceCount() const
+{
+    return m_instanceCount;
+}
+
+void QQuick3DShaderInstancing::setInstanceCount(int instanceCount)
+{
+    if (m_instanceCount == instanceCount)
+        return;
+    if (instanceCount < 0) {
+        qWarning("ShaderInstancing.instanceCount cannot be negative");
+        return;
+    }
+    m_instanceCount = instanceCount;
+    markDirty();
+    emit instanceCountChanged();
+}
+
+QByteArray QQuick3DShaderInstancing::getInstanceBuffer(int *instanceCount)
+{
+    if (instanceCount)
+        *instanceCount = m_instanceCount;
+    return QByteArray();
+}
+
+QSSGRenderGraphObject *QQuick3DShaderInstancing::updateSpatialNode(QSSGRenderGraphObject *node)
+{
+    node = QQuick3DInstancing::updateSpatialNode(node);
+    static_cast<QSSGRenderInstanceTable *>(node)->setBufferless(true);
+    return node;
 }
 
 bool QQuick3DFileInstancing::loadFromFile(const QUrl &source)

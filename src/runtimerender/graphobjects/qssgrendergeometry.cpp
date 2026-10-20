@@ -131,6 +131,7 @@ void QSSGRenderGeometry::addTargetAttribute(const TargetAttribute &att)
 void QSSGRenderGeometry::addSubset(quint32 offset, quint32 count, const QVector3D &boundsMin, const QVector3D &boundsMax, const QString &name)
 {
     m_meshData.m_subsets.append({name, {boundsMin, boundsMax}, count, offset, {}, {}});
+    markDirty();
 }
 
 void QSSGRenderGeometry::setStride(int stride)

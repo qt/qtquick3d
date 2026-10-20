@@ -262,6 +262,8 @@ struct Q_QUICK3DUTILS_EXPORT RuntimeMeshData // for custom geometry (QQuick3DGeo
         m_attributeCount = 0;
         m_primitiveType = Mesh::DrawMode::Triangles;
     }
+
+    bool isVertexCountOnly() const { return m_vertexBuffer.isEmpty() && m_attributeCount == 0 && !m_subsets.isEmpty() && m_subsets.first().count > 0; }
     void clearTarget()
     {
         m_targetBuffer.clear();

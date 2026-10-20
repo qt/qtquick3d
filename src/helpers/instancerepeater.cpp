@@ -96,7 +96,8 @@ void InstanceModel::setInstancing(QQuick3DInstancing *instancing)
         return;
     QObject::disconnect(m_tableConnection);
     m_instancing = instancing;
-    m_tableConnection = QObject::connect(instancing, &QQuick3DInstancing::instanceTableChanged, this, &InstanceModel::reset);
+    if (instancing)
+        m_tableConnection = QObject::connect(instancing, &QQuick3DInstancing::instanceTableChanged, this, &InstanceModel::reset);
     emit instancingChanged();
 }
 
@@ -110,7 +111,15 @@ const QQuick3DInstancing::InstanceTableEntry *InstanceModel::instanceData(int in
 void InstanceModel::ensureTable() const
 {
     auto *that = const_cast<InstanceModel*>(this);
+    if (Q_UNLIKELY(!m_instancing)) {
+        that->m_instanceData.clear();
+        that->m_count = 0;
+        return;
+    }
     that->m_instanceData = m_instancing->instanceBuffer(&that->m_count);
+    // ShaderInstancing has a count but no table
+    const int tableCount = int(m_instanceData.size() / sizeof(QQuick3DInstancing::InstanceTableEntry));
+    that->m_count = qMin(m_count, tableCount);
 }
 
 void InstanceModel::reset()

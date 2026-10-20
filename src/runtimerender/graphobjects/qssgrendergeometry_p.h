@@ -27,6 +27,8 @@
 
 QT_BEGIN_NAMESPACE
 
+class QSSGRenderBuffer;
+
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderGeometry : public QSSGRenderGraphObject
 {
 public:
@@ -39,6 +41,13 @@ public:
         quint32 targetId = 0;
         Attribute attr;
         int stride = 0;
+    };
+    struct IndirectDraw {
+        bool enabled = false;
+        QSSGRenderBuffer *buffer = nullptr;
+        quint32 offset = 0;
+        quint32 drawCount = 1;
+        quint32 stride = 16;
     };
 
     explicit QSSGRenderGeometry();
@@ -85,6 +94,9 @@ public:
                             int stride = 0);
     void addTargetAttribute(const TargetAttribute &att);
 
+    const IndirectDraw &indirectDraw() const { return m_indirectDraw; }
+    void setIndirectDraw(const IndirectDraw &indirectDraw) { m_indirectDraw = indirectDraw; }
+
 protected:
     Q_DISABLE_COPY(QSSGRenderGeometry)
 
@@ -93,6 +105,7 @@ protected:
     uint32_t m_generationId = 1;
     QSSGMesh::RuntimeMeshData m_meshData;
     QSSGBounds3 m_bounds;
+    IndirectDraw m_indirectDraw;
 };
 
 QT_END_NAMESPACE

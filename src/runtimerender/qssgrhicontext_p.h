@@ -119,7 +119,7 @@ QRhiVertexInputAttribute::Format toVertexInputFormat(QSSGRenderComponentType com
 QRhiGraphicsPipeline::Topology toTopology(QSSGRenderDrawMode drawMode);
 // Fills out inputLayout.attributes[].location based on
 // inputLayoutInputNames and the provided shader reflection info.
-void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShaderPipeline &shaders, int instanceBufferBinding = 0);
+void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShaderPipeline &shaders, int instanceBufferBinding = -1);
 
 } // namespace QSSGRhiHelpers
 

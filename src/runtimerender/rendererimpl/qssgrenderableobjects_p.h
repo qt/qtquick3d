@@ -360,6 +360,10 @@ public:
     // INSTANCE_INDEX, see QSSGLayerRenderData::prepareAutoLodInstancing().
     QRhiBuffer *autoLodInstanceIndexBuffer = nullptr;
     std::array<int, MaxAutoLodLevels> autoLodInstanceCounts {};
+    QRhiBuffer *indirectBuffer = nullptr;
+    quint32 indirectOffset = 0;
+    quint32 indirectDrawCount = 0;
+    quint32 indirectStride = 0;
     float opacity;
     const QSSGRenderGraphObject &material;
     QSSGRenderableImage *firstImage;

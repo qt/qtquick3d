@@ -847,6 +847,10 @@ QSSGRendererPrivate::closestPointOnSubsetRenderable(const QSSGRenderLayer& layer
     if (modelBounds.isEmpty())
         return std::nullopt;
 
+    // No transforms to test against
+    if (model.usesBufferlessInstancing())
+        return std::nullopt;
+
     const bool instancing = model.instancing();
     int instanceCount = instancing ? model.instanceTable->count() : 1;
     const auto instanceTransforms = instancing ? renderData->getInstanceTransforms(model) : QSSGLayerRenderData::InstanceTransforms{};
@@ -976,6 +980,10 @@ void QSSGRendererPrivate::intersectRayWithSubsetRenderable(const QSSGRenderLayer
         modelBounds.include(subMesh.bounds);
 
     if (modelBounds.isEmpty())
+        return;
+
+    // No transforms to test against
+    if (model.usesBufferlessInstancing())
         return;
 
     const bool instancing = model.instancing(); // && instancePickingEnabled

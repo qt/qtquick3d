@@ -29,6 +29,7 @@ class Q_QUICK3D_EXPORT QQuick3DGeometryPrivate : public QQuick3DObjectPrivate
 {
 public:
     QQuick3DGeometryPrivate();
+    explicit QQuick3DGeometryPrivate(Flags flags);
 
     struct Subset {
         QString name;

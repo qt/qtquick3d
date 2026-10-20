@@ -231,10 +231,23 @@ QQuick3DGeometryPrivate::QQuick3DGeometryPrivate()
 
 }
 
+QQuick3DGeometryPrivate::QQuick3DGeometryPrivate(Flags flags)
+    : QQuick3DObjectPrivate(QQuick3DObjectPrivate::Type::Geometry, flags)
+{
+}
+
 QQuick3DGeometry::QQuick3DGeometry(QQuick3DObject *parent)
     : QQuick3DObject(*new QQuick3DGeometryPrivate, parent)
 {
 
+}
+
+/*!
+    \internal
+*/
+QQuick3DGeometry::QQuick3DGeometry(QQuick3DGeometryPrivate &dd, QQuick3DObject *parent)
+    : QQuick3DObject(dd, parent)
+{
 }
 
 QQuick3DGeometry::~QQuick3DGeometry()

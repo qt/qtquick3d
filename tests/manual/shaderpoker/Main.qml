@@ -1210,7 +1210,7 @@ ApplicationWindow {
                         CheckBox {
                             id: usesInstancingCheckbox
                             Layout.columnSpan: 2
-                            text: "usesInstancing"
+                            text: "usesInstanceBuffer"
                             checked: shaderPoker.shaderProperties.usesInstancing
                             onCheckedChanged: {
                                 shaderPoker.shaderProperties.usesInstancing = checked

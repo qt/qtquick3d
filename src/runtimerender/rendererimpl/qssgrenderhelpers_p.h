@@ -48,6 +48,19 @@ void rhiDrawAutoLodInstanced(QSSGRhiContext *rhiCtx,
                              QRhiBuffer *indexBuffer,
                              const QSSGSubsetRenderable &renderable);
 
+[[nodiscard]] bool setupDrawInputs(QSSGRhiContext *rhiCtx,
+                                   QRhiGraphicsPipeline *ps,
+                                   const QSSGSubsetRenderable &renderable,
+                                   QRhiBuffer *instanceIndexBuffer,
+                                   QRhiCommandBuffer::VertexInput *vertexBuffers,
+                                   int &vertexBufferCount,
+                                   quint32 &instances);
+
+void rhiDrawNonIndexed(QSSGRhiContext *rhiCtx,
+                       QRhiCommandBuffer *cb,
+                       const QSSGSubsetRenderable &renderable,
+                       quint32 instances);
+
 void rhiRenderShadowMap(QSSGRhiContext *rhiCtx,
                         QSSGPassKey passKey,
                         QSSGRhiGraphicsPipelineState &ps,

@@ -987,12 +987,21 @@ Mesh Mesh::fromAssetData(const QVector<AssetVertexEntry> &vbufEntries,
 
 Mesh Mesh::fromRuntimeData(const RuntimeMeshData &data, QString *error)
 {
-    if (data.m_vertexBuffer.size() == 0) {
-        *error = QObject::tr("Vertex buffer empty");
-        return Mesh();
-    }
-    if (data.m_attributeCount == 0) {
-        *error = QObject::tr("No attributes defined");
+    // A vertex-count-only mesh has neither, deliberately. Everything below
+    // copes: topology and subsets are copied verbatim, and the morph target
+    // block, which divides by the stride, is skipped.
+    const bool vertexCountOnly = data.isVertexCountOnly();
+    if (!vertexCountOnly) {
+        if (data.m_vertexBuffer.size() == 0) {
+            *error = QObject::tr("Vertex buffer empty");
+            return Mesh();
+        }
+        if (data.m_attributeCount == 0) {
+            *error = QObject::tr("No attributes defined");
+            return Mesh();
+        }
+    } else if (!data.m_targetBuffer.isEmpty()) {
+        *error = QObject::tr("Morph targets require vertex data");
         return Mesh();
     }
 

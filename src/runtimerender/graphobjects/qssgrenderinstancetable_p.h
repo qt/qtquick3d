@@ -39,6 +39,8 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderInstanceTable : public QSSGRender
     QSSGRenderInstanceTable() : QSSGRenderGraphObject(QSSGRenderGraphObject::Type::ModelInstance, FlagT(Flags::HasGraphicsResources)) {}
 
     int count() const { return instanceCount; }
+    bool isBufferless() const { return bufferless; }
+    void setBufferless(bool b) { bufferless = b; }
     qsizetype dataSize() const { return table.size(); }
     const void *constData() const { return table.constData(); }
     void setData(const QByteArray &data, int count, int stride) { table = data; instanceCount = count; instanceStride = stride; ++instanceGeneration; }
@@ -61,6 +63,7 @@ private:
     int instanceStride = 0;
     bool transparency = false;
     bool depthSorting = false;
+    bool bufferless = false;
     QVector3D shadowBoundsMinimum = QVector3D(1, 1, 1);
     QVector3D shadowBoundsMaximum = QVector3D(-1, -1, -1);
     QByteArray table;

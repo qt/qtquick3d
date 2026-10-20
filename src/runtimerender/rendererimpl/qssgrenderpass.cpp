@@ -136,7 +136,7 @@ void MotionVectorMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData
                     if (renderable->modelContext.model.instancing() && renderable->modelContext.model.instanceCount() == 0)
                         continue;
                     bool skin = renderable->modelContext.model.usesBoneTexture();
-                    bool instance = renderable->modelContext.model.instanceCount() > 0;
+                    bool instance = renderable->modelContext.model.usesInstanceBuffer();
                     bool morph = renderable->modelContext.model.morphTargets.size() > 0;
                     int bucketIndex = (int(skin) << 2) | (int(instance) << 1) | int(morph);
                     motionVectorPassObjects[bucketIndex].push_back(handle);

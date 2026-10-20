@@ -291,7 +291,9 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
         ia = renderable.subset.rhi.ia;
 
         //### Copied code from default materials
-        int instanceBufferBinding = 0;
+
+        // -1, not 0: 0 is a valid binding when the geometry contributes none.
+        int instanceBufferBinding = -1;
         if (instancing) {
             // Need to setup new bindings for instanced buffers
             const quint32 stride = renderable.modelContext.model.instanceTable->stride();
@@ -302,7 +304,6 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
             bindings.append({ stride, QRhiVertexInputBinding::PerInstance });
             instanceBufferBinding = bindings.size() - 1;
             const bool usesInstanceIndex = shaderPipeline->instanceBufferLocations().index >= 0;
-            Q_ASSERT(!usesInstanceIndex || instanceBufferBinding == 1); // see bindInstanceIndices()
             if (usesInstanceIndex)
                 bindings.append({ quint32(sizeof(qint32)), QRhiVertexInputBinding::PerInstance });
             ia.inputLayout.setBindings(bindings.cbegin(), bindings.cend());
@@ -760,9 +761,17 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
     if (autoLod && !RenderHelpers::anyAutoLodInstances(renderable))
         return;
 
-    Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);
-    QRhiBuffer *vertexBuffer = renderable.subset.rhi.vertexBuffer->buffer();
     QRhiBuffer *indexBuffer = renderable.subset.rhi.indexBuffer ? renderable.subset.rhi.indexBuffer->buffer() : nullptr;
+
+    QRhiCommandBuffer::VertexInput vertexBuffers[3];
+    int vertexBufferCount = 0;
+    quint32 instances = 1;
+    if (!RenderHelpers::setupDrawInputs(rhiCtx, ps, renderable,
+                                        autoLod ? renderable.autoLodInstanceIndexBuffer : renderable.instanceIndexBuffer,
+                                        vertexBuffers, vertexBufferCount, instances))
+        return;
+
+    Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);
 
     QRhiCommandBuffer *cb = rhiCtx->commandBuffer();
     cb->setGraphicsPipeline(ps);
@@ -775,18 +784,6 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
         *needsSetViewport = false;
     }
 
-    QRhiCommandBuffer::VertexInput vertexBuffers[3];
-    int vertexBufferCount = 1;
-    vertexBuffers[0] = QRhiCommandBuffer::VertexInput(vertexBuffer, 0);
-    quint32 instances = 1;
-    if (renderable.modelContext.model.instancing()) {
-        instances = renderable.modelContext.model.instanceCount();
-        vertexBuffers[1] = QRhiCommandBuffer::VertexInput(renderable.instanceBuffer, 0);
-        vertexBufferCount = 2;
-        if (!RenderHelpers::bindInstanceIndices(ps, autoLod ? renderable.autoLodInstanceIndexBuffer : renderable.instanceIndexBuffer,
-                                                vertexBuffers, &vertexBufferCount))
-            return;
-    }
     if (autoLod) {
         RenderHelpers::rhiDrawAutoLodInstanced(rhiCtx, cb, vertexBuffers, vertexBufferCount, indexBuffer, renderable);
     } else if (indexBuffer) {
@@ -795,8 +792,7 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
         QSSGRHICTX_STAT(rhiCtx, drawIndexed(renderable.subset.lodCount(renderable.subsetLevelOfDetail), instances));
     } else {
         cb->setVertexInput(0, vertexBufferCount, vertexBuffers);
-        cb->draw(renderable.subset.count, instances, renderable.subset.offset);
-        QSSGRHICTX_STAT(rhiCtx, draw(renderable.subset.count, instances));
+        RenderHelpers::rhiDrawNonIndexed(rhiCtx, cb, renderable, instances);
     }
     Q_QUICK3D_PROFILE_END_WITH_IDS(QQuick3DProfiler::Quick3DRenderCall, (renderable.subset.count | quint64(instances) << 32),
                                      QVector<int>({renderable.modelContext.model.profilingId,

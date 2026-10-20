@@ -1,0 +1,22 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Writes three draw commands, strideUints apart.
+
+layout(local_size_x = 1) in;
+
+STORAGE_BUFFER(args, "writeonly") {
+    uint words[];
+}
+
+void main()
+{
+    uint counts[3] = uint[3](uint(count0), uint(count1), uint(count2));
+    for (int i = 0; i < 3; ++i) {
+        uint base = uint(i * strideUints);
+        words[base + 0u] = counts[i];
+        words[base + 1u] = uint(instances);
+        words[base + 2u] = 0u;
+        words[base + 3u] = 0u;
+    }
+}

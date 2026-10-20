@@ -55,6 +55,8 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderModel : public QSSGRenderNode
     QSSGRenderInstanceTable *instanceTable = nullptr;
     int instanceCount() const { return instanceTable ? (instanceLodCount >= 0) ? instanceLodCount : instanceTable->count() : 0; }
     bool instancing() const { return instanceTable;}
+    bool usesInstanceBuffer() const { return instanceTable && !instanceTable->isBufferless(); }
+    bool usesBufferlessInstancing() const { return instanceTable && instanceTable->isBufferless(); }
 
     QSSGParticleBuffer *particleBuffer = nullptr;
     QMatrix4x4 particleMatrix;

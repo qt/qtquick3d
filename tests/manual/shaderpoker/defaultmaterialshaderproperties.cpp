@@ -369,14 +369,14 @@ void DefaultMaterialShaderProperties::setUsesFloatJointIndices(bool newUsesFloat
 
 bool DefaultMaterialShaderProperties::usesInstancing() const
 {
-    return m_properties.m_usesInstancing.getValue(m_key);
+    return m_properties.m_usesInstanceBuffer.getValue(m_key);
 }
 
 void DefaultMaterialShaderProperties::setUsesInstancing(bool newUsesInstancing)
 {
     if (usesInstancing() == newUsesInstancing)
         return;
-    m_properties.m_usesInstancing.setValue(m_key, newUsesInstancing);
+    m_properties.m_usesInstanceBuffer.setValue(m_key, newUsesInstancing);
     emit usesInstancingChanged();
     updated();
 }

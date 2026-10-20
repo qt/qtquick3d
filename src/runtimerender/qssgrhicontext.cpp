@@ -353,7 +353,7 @@ void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShade
     }
 
     // Add instance buffer input if necessary
-    if (instanceBufferBinding > 0) {
+    if (instanceBufferBinding >= 0) {
         auto instanceBufferLocations = shaders.instanceBufferLocations();
         // transform0
         attrs.append(QRhiVertexInputAttribute(instanceBufferBinding,

@@ -82,6 +82,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGMaterialShaderGenerator
     static const char *iblProbeProcessorArgumentList();
     static const char *vertexMainArgumentList();
     static const char *vertexInstancedMainArgumentList();
+    static const char *vertexBufferlessInstancedMainArgumentList();
 
 private:
     QSSGMaterialShaderGenerator() = delete;

@@ -148,12 +148,24 @@ static const QVector2D s_ProgressiveAAVertexOffsets[QSSGLayerRenderData::MAX_AA_
     QVector2D(0.235760f, 0.527760f), // 8x
 };
 
+static void warnMissingPosition()
+{
+    qCWarning(lcQuick3DRender, "A model whose geometry has no position attribute needs a CustomMaterial "
+                               "with a vertex shader to place its vertices. ShaderGeometry derives them "
+                               "from VERTEX_INDEX; with a built-in material or a CustomMaterial without a "
+                               "vertex shader nothing is shown.");
+}
+
 static bool isObjectCullable(const QSSGClippingFrustum &clipFrustum, const QSSGRenderableObject &obj)
 {
     if (obj.isInstanced) {
         // when instancing is enabled we can use the shadowmap bounds if they are set, otherwise we disable culling
         if (obj.globalBoundsInstancing.isEmpty() || clipFrustum.intersectsWith(obj.globalBoundsInstancing))
             return false;
+    } else if (obj.globalBounds.isEmpty() && !obj.renderableFlags.hasAttributePosition()) {
+        // Nothing to derive bounds from; setting them opts back into culling.
+        // The attribute test keeps this away from ordinary models.
+        return false;
     } else if (clipFrustum.intersectsWith(obj.globalBounds)) {
         return false;
     }
@@ -1225,6 +1237,11 @@ QSSGDefaultMaterialPreparationResult QSSGLayerRenderData::prepareDefaultMaterial
     // default materials never define their on position
     defaultMaterialShaderKeyProperties.m_overridesPosition.setValue(theGeneratedKey, false);
 
+    // ... so a mesh with no position attribute cannot be drawn with one:
+    // every vertex would collapse to the model's origin.
+    if (!renderableFlags.hasAttributePosition() && warnOnce(OneShotWarning::MissingPosition))
+        warnMissingPosition();
+
     // default materials dont make use of raw projection or inverse projection matrices
     defaultMaterialShaderKeyProperties.m_usesProjectionMatrix.setValue(theGeneratedKey, false);
     defaultMaterialShaderKeyProperties.m_usesInverseProjectionMatrix.setValue(theGeneratedKey, false);
@@ -1478,6 +1495,13 @@ QSSGDefaultMaterialPreparationResult QSSGLayerRenderData::prepareCustomMaterialF
     // vertex attribute presence flags
     setVertexInputPresence(renderableFlags, theGeneratedKey);
 
+    // Without a vertex shader nothing places the vertices, see the default material case.
+    if (!renderableFlags.hasAttributePosition()
+            && !inMaterial.m_customShaderPresence.testFlag(QSSGRenderCustomMaterial::CustomShaderPresenceFlag::Vertex)
+            && warnOnce(OneShotWarning::MissingPosition)) {
+        warnMissingPosition();
+    }
+
     // set the flag indicating the need for gl_PointSize
     defaultMaterialShaderKeyProperties.m_usesPointsTopology.setValue(theGeneratedKey, renderableFlags.isPointsTopology());
 
@@ -1647,6 +1671,55 @@ static bool usesAutoInstanceLod(const QSSGRenderModel &model,
     return true;
 }
 
+static void prepareIndirectDraw(QSSGRenderContextInterface &contextInterface,
+                                QSSGLayerRenderData &data,
+                                const QSSGRenderGeometry &geometry,
+                                QSSGSubsetRenderable &renderable)
+{
+    const auto &indirectDraw = geometry.indirectDraw();
+    if (!indirectDraw.buffer || indirectDraw.drawCount == 0)
+        return;
+
+    if (!contextInterface.rhiContext()->rhi()->isFeatureSupported(QRhi::DrawIndirect)) {
+        if (data.warnOnce(QSSGLayerRenderData::OneShotWarning::IndirectDrawUnsupported)) {
+            qCWarning(lcQuick3DRender, "IndirectShaderGeometry requires indirect draw support, which this "
+                                       "graphics API or device does not provide. Nothing is drawn.");
+        }
+        return;
+    }
+
+    QRhiBuffer *buffer = contextInterface.bufferManager()->loadBuffer(*indirectDraw.buffer);
+    if (!buffer)
+        return;
+
+    // A buffer from a render extension is created by the user.
+    if (!buffer->usage().testFlag(QRhiBuffer::IndirectBuffer)) {
+        if (data.warnOnce(QSSGLayerRenderData::OneShotWarning::IndirectBufferUsage)) {
+            qCWarning(lcQuick3DRender, "IndirectShaderGeometry: the buffer was not created with "
+                                       "QRhiBuffer::IndirectBuffer usage. Nothing is drawn.");
+        }
+        return;
+    }
+
+    // Reading past the end is undefined on the GPU, so catch it here.
+    const quint64 required = quint64(indirectDraw.offset)
+            + quint64(indirectDraw.drawCount - 1) * indirectDraw.stride
+            + sizeof(QRhiIndirectDrawCommand);
+    if (required > buffer->size()) {
+        if (data.warnOnce(QSSGLayerRenderData::OneShotWarning::IndirectBufferSize)) {
+            qCWarning(lcQuick3DRender, "IndirectShaderGeometry: offset, drawCount and stride need %llu bytes, "
+                                       "but the buffer has only %u. Nothing is drawn.",
+                      required, buffer->size());
+        }
+        return;
+    }
+
+    renderable.indirectBuffer = buffer;
+    renderable.indirectOffset = indirectDraw.offset;
+    renderable.indirectDrawCount = indirectDraw.drawCount;
+    renderable.indirectStride = indirectDraw.stride;
+}
+
 // inModel is const to emphasize the fact that its members cannot be written
 // here: in case there is a scene shared between multiple View3Ds in different
 // QQuickWindows, each window may run this in their own render thread, while
@@ -1715,6 +1788,18 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
         const float modelGlobalOpacity = altModelOpacity ? renderable.extOverrides.globalOpacity : getGlobalOpacity(model);
         QSSGModelContext &theModelContext = *RENDER_FRAME_NEW<QSSGModelContext>(contextInterface, model, globalTransform, normalMatrix, mvps);
         modelContexts.push_back(&theModelContext);
+
+        if (model.usesBufferlessInstancing()) {
+            if (!rhiCtx->rhi()->isFeatureSupported(QRhi::Instancing) && warnOnce(OneShotWarning::BufferlessInstancingUnsupported)) {
+                qCWarning(lcQuick3DRender, "ShaderInstancing requires instancing support, which this "
+                                           "graphics API or device does not provide.");
+            }
+            if ((model.instancingLodMin >= 0 || model.instancingLodMax >= 0) && warnOnce(OneShotWarning::BufferlessInstancingLod)) {
+                qCWarning(lcQuick3DRender, "Model.instancingLodMin/instancingLodMax have no effect with "
+                                           "ShaderInstancing: instance level of detail needs per-instance "
+                                           "data to read. Cull in the vertex shader instead.");
+            }
+        }
         // We might over-allocate here, as the material list technically can contain an invalid (nullptr) material.
         // We'll fix that by adjusting the size at the end for now...
         const auto &meshSubsets = theMesh->subsets;
@@ -1739,7 +1824,6 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
         if (meshSubsetCount > 0) {
             const QSSGRenderSubset &theSubset = meshSubsets.at(0);
 
-            renderableFlagsForModel.setMotionVectorParticipant(model.motionVectorEnabled && !usesBlendParticles);
             renderableFlagsForModel.setCastsShadows(model.castsShadows);
             renderableFlagsForModel.setReceivesShadows(model.receivesShadows);
             renderableFlagsForModel.setReceivesReflections(model.receivesReflections);
@@ -1789,6 +1873,13 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
             }
             renderableFlagsForModel.setHasAttributeJointAndWeight(hasJoint && hasWeight);
             renderableFlagsForModel.setHasAttributeMorphTarget(hasMorphTarget);
+
+            // Deferred until the attribute scan above has run:
+            // motionvector.vert is hand-written and declares attr_pos at
+            // location 0, so a model without one would read an unbound input.
+            renderableFlagsForModel.setMotionVectorParticipant(
+                        model.motionVectorEnabled && !usesBlendParticles
+                        && renderableFlagsForModel.hasAttributePosition());
         }
 
         QSSGRenderableObjectList bakedLightingObjects;
@@ -1827,9 +1918,12 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
             renderableFlags.setPointsTopology(theSubset.rhi.ia.topology == QRhiGraphicsPipeline::Points);
             QSSGRenderableObject *theRenderableObject = &renderableSubsets[subsetIdx++];
 
-            const bool usesInstancing = theModelContext.model.instancing()
+            const bool usesInstanceBuffer = theModelContext.model.usesInstanceBuffer()
                     && rhiCtx->rhi()->isFeatureSupported(QRhi::Instancing);
-            if (usesInstancing && theModelContext.model.instanceTable->hasTransparency())
+            const bool usesBufferlessInstancing = theModelContext.model.usesBufferlessInstancing()
+                    && rhiCtx->rhi()->isFeatureSupported(QRhi::Instancing);
+            // With bufferless instancing, transparency comes from the CustomMaterial, as without instancing
+            if (usesInstanceBuffer && theModelContext.model.instanceTable->hasTransparency())
                 renderableFlags |= QSSGRenderableObjectFlag::HasTransparency;
             if (theModelContext.model.hasTransparency)
                 renderableFlags |= QSSGRenderableObjectFlag::HasTransparency;
@@ -1838,7 +1932,7 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
             quint32 subsetLevelOfDetail = 0;
             // Automatic per-instance LOD: subsetLevelOfDetail is not used for these, the draw
             // call is made per level, see prepareAutoLodInstancing().
-            const bool autoInstanceLod = usesInstancing && isLayerCamera
+            const bool autoInstanceLod = usesInstanceBuffer && isLayerCamera
                     && usesAutoInstanceLod(model, theSubset, lodThreshold);
             if (!theSubset.lods.isEmpty() && lodThreshold > 0.0f) {
                 // Accounts for FOV
@@ -1955,7 +2049,8 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                 defaultMaterialShaderKeyProperties.m_shadowSoftness.setShadowSoftness(theGeneratedKey, maxSoftShadowQuality);
 
                 // Instancing
-                defaultMaterialShaderKeyProperties.m_usesInstancing.setValue(theGeneratedKey, usesInstancing);
+                defaultMaterialShaderKeyProperties.m_usesInstanceBuffer.setValue(theGeneratedKey, usesInstanceBuffer);
+                defaultMaterialShaderKeyProperties.m_usesBufferlessInstancing.setValue(theGeneratedKey, usesBufferlessInstancing);
                 // Morphing
                 defaultMaterialShaderKeyProperties.m_targetCount.setValue(theGeneratedKey,
                                         theSubset.rhi.ia.targetCount);
@@ -2026,9 +2121,8 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                 }
 
                 // Instancing
-                bool usesInstancing = theModelContext.model.instancing()
-                        && rhiCtx->rhi()->isFeatureSupported(QRhi::Instancing);
-                defaultMaterialShaderKeyProperties.m_usesInstancing.setValue(theGeneratedKey, usesInstancing);
+                defaultMaterialShaderKeyProperties.m_usesInstanceBuffer.setValue(theGeneratedKey, usesInstanceBuffer);
+                defaultMaterialShaderKeyProperties.m_usesBufferlessInstancing.setValue(theGeneratedKey, usesBufferlessInstancing);
                 // Morphing
                 defaultMaterialShaderKeyProperties.m_targetCount.setValue(theGeneratedKey,
                                         theSubset.rhi.ia.targetCount);
@@ -2081,6 +2175,12 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(contextInterface.rhiContext().get());
                     rhiCtxD->instanceBufferData(&model).subsetLodData[{ &theSubset, &layer }].lastUsedFrame = renderer->frameCount();
                 }
+
+                // IndirectShaderGeometry: the draw arguments are read from a GPU buffer.
+                // Leaving indirectBuffer null skips the draw.
+                if (model.geometry && model.geometry->indirectDraw().enabled)
+                    prepareIndirectDraw(contextInterface, *this, *model.geometry,
+                                        *static_cast<QSSGSubsetRenderable *>(theRenderableObject));
             }
         }
 
@@ -2109,6 +2209,14 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
 
             if (ro.renderableFlags.usedInBakedLighting())
                 bakedLightingObjects.push_back({&ro, ro.camdistSq, model.tag});
+        }
+
+        // A ShaderGeometry has no vertex data to unwrap and bake
+        if (!bakedLightingObjects.isEmpty() && model.geometry
+            && model.geometry->meshData().isVertexCountOnly()) {
+            if (warnOnce(OneShotWarning::BakedLightingWithoutVertexData))
+                qCWarning(lcQuick3DRender, "Models without vertex data (ShaderGeometry/IndirectShaderGeometry) cannot be used with baked lighting.");
+            bakedLightingObjects.clear();
         }
 
         if (!bakedLightingObjects.isEmpty())
@@ -3698,7 +3806,7 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
     auto &modelContext = renderable->modelContext;
     auto &instanceBuffer = renderable->instanceBuffer; // intentional ref2ptr
-    if (!modelContext.model.instancing() || instanceBuffer)
+    if (!modelContext.model.usesInstanceBuffer() || instanceBuffer)
         return instanceBuffer;
     const InstanceTransforms instanceTransforms = layerData.getInstanceTransforms(modelContext.model);
     auto *table = modelContext.model.instanceTable;

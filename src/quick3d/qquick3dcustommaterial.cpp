@@ -1190,10 +1190,30 @@ QT_BEGIN_NAMESPACE
     \list
     \li \c INSTANCE_MODEL_MATRIX -> mat4, replacement for \c MODEL_MATRIX, including the instancing transformation.
     \li \c INSTANCE_MODELVIEWPROJECTION_MATRIX -> mat4, replacement for \c MODELVIEWPROJECTION_MATRIX, including the instancing transformation.
+    \li \c INSTANCE_NORMAL_MATRIX -> mat3, replacement for \c NORMAL_MATRIX, including the instancing transformation.
     \li \c INSTANCE_COLOR -> vec4, the instance color: to be combined with \c {COLOR}.
     \li \c INSTANCE_DATA -> vec4, instance custom data.
     \li \c INSTANCE_INDEX -> int, the index of the instance in the instancing table.
     \endlist
+
+    With instancing, \c MODEL_MATRIX and \c NORMAL_MATRIX only contain the
+    part of the model transform that is applied before the instance transform.
+    \c MODELVIEWPROJECTION_MATRIX is not available with an instance table. With
+    \l ShaderInstancing, it contains the part applied after the instance
+    transform.
+
+    With \l ShaderInstancing there is no instance table, and these keywords
+    are not available, except \c INSTANCE_INDEX. Instead, the vertex shader
+    of a shaded material sets the transform of each instance:
+
+    \list
+    \li \c INSTANCE_TRANSFORM -> mat4, the instance transform, applied in
+    the same way as an instance table's. It starts out as the identity.
+    \endlist
+
+    \note In an unshaded material, setting \c INSTANCE_TRANSFORM has no
+    effect. The vertex shader must apply the instance transform itself when
+    calculating \c POSITION.
 
     \section1 Screen, depth, and other textures
 

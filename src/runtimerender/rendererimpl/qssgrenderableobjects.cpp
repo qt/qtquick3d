@@ -83,7 +83,12 @@ QSSGSubsetRenderable::QSSGSubsetRenderable(Type type,
         return;
     }
 
-    // Calculate instancing shadow bounds
+    // Calculate instancing shadow bounds, which needs the transforms. Without
+    // them globalBoundsInstancing stays empty, read downstream as "unknown";
+    // the explicit shadow bounds above are the way to narrow that down.
+    if (instanceTable->isBufferless())
+        return;
+
     const auto points = globalBounds.toQSSGBoxPointsNoEmptyCheck();
     for (int i = 0; i < instanceTable->count(); ++i) {
         const QMatrix4x4 transform = instanceTable->getTransform(i);

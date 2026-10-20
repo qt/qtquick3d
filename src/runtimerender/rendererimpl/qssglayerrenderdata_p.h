@@ -534,12 +534,19 @@ public:
     QQsbCollection::EntryMap m_particleShaderEntries;
 
     enum class OneShotWarning : quint16 {
-        NonExplicitCameraWithLayerMask = 0x0001,
-        TooManyLights                  = 0x0002,
-        TooManyDirectionalLights       = 0x0004,
-        OitUnsupported                 = 0x0008,
-        OitInvalidBlendMode            = 0x0010,
-        ComputeUnsupported             = 0x0020,
+        NonExplicitCameraWithLayerMask  = 0x0001,
+        TooManyLights                   = 0x0002,
+        TooManyDirectionalLights        = 0x0004,
+        OitUnsupported                  = 0x0008,
+        OitInvalidBlendMode             = 0x0010,
+        ComputeUnsupported              = 0x0020,
+        MissingPosition                 = 0x0040,
+        IndirectDrawUnsupported         = 0x0080,
+        IndirectBufferUsage             = 0x0100,
+        IndirectBufferSize              = 0x0200,
+        BakedLightingWithoutVertexData  = 0x0400,
+        BufferlessInstancingUnsupported = 0x0800,
+        BufferlessInstancingLod         = 0x1000,
     };
     Q_DECLARE_FLAGS(OneShotWarnings, OneShotWarning)
 

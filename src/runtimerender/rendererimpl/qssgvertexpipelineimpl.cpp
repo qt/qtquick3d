@@ -129,10 +129,17 @@ static inline void insertVertexInstancedMainArgs(QByteArray &snippet)
     insertProcessorArgs(snippet, "/*%QT_ARGS_MAIN%*/", QSSGMaterialShaderGenerator::vertexInstancedMainArgumentList);
 }
 
-static inline const char *customMainCallWithArguments(bool usesInstancing)
+static inline void insertVertexBufferlessInstancedMainArgs(QByteArray &snippet)
 {
-    if (usesInstancing)
-        return "    qt_customMain(qt_vertPosition.xyz, qt_vertNormal, qt_vertUV0, qt_vertUV1, qt_vertTangent, qt_vertBinormal, qt_vertJoints, qt_vertWeights, qt_vertColor, qt_instancedModelMatrix, qt_instancedMVPMatrix);";
+    insertProcessorArgs(snippet, "/*%QT_ARGS_MAIN%*/", QSSGMaterialShaderGenerator::vertexBufferlessInstancedMainArgumentList);
+}
+
+static inline const char *customMainCallWithArguments(bool usesInstanceBuffer, bool usesBufferlessInstancing)
+{
+    if (usesInstanceBuffer)
+        return "    qt_customMain(qt_vertPosition.xyz, qt_vertNormal, qt_vertUV0, qt_vertUV1, qt_vertTangent, qt_vertBinormal, qt_vertJoints, qt_vertWeights, qt_vertColor, qt_instancedModelMatrix, qt_instancedMVPMatrix, qt_instancedNormalMatrix);";
+    else if (usesBufferlessInstancing)
+        return "    qt_customMain(qt_vertPosition.xyz, qt_vertNormal, qt_vertUV0, qt_vertUV1, qt_vertTangent, qt_vertBinormal, qt_vertJoints, qt_vertWeights, qt_vertColor, qt_bufferlessInstanceTransform);\n";
     else
         return "    qt_customMain(qt_vertPosition.xyz, qt_vertNormal, qt_vertUV0, qt_vertUV1, qt_vertTangent, qt_vertBinormal, qt_vertJoints, qt_vertWeights, qt_vertColor);\n";
 }
@@ -172,6 +179,10 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
                 QSSGShaderKeyVertexAttribute::Tangent, inKey);
     const bool meshHasBinormals = defaultMaterialShaderKeyProperties.m_vertexAttributes.getBitValue(
                 QSSGShaderKeyVertexAttribute::Binormal, inKey);
+    // A ShaderGeometry supplies none. Declaring attr_pos anyway would leave a
+    // vertex input unbound, which non-OpenGL APIs may treat as fatal.
+    const bool meshHasPosition = defaultMaterialShaderKeyProperties.m_vertexAttributes.getBitValue(
+                QSSGShaderKeyVertexAttribute::Position, inKey);
     const bool meshHasColors = defaultMaterialShaderKeyProperties.m_vertexAttributes.getBitValue(
                 QSSGShaderKeyVertexAttribute::Color, inKey);
     const bool meshHasJointsAndWeights = defaultMaterialShaderKeyProperties.m_vertexAttributes.getBitValue(
@@ -182,7 +193,9 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
     const bool usesPointsTopology = defaultMaterialShaderKeyProperties.m_usesPointsTopology.getValue(inKey);
     const bool usesFloatJointIndices = defaultMaterialShaderKeyProperties.m_usesFloatJointIndices.getValue(inKey);
     const bool blendParticles = defaultMaterialShaderKeyProperties.m_blendParticles.getValue(inKey);
-    usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
+    usesInstanceBuffer = defaultMaterialShaderKeyProperties.m_usesInstanceBuffer.getValue(inKey);
+    usesBufferlessInstancing = defaultMaterialShaderKeyProperties.m_usesBufferlessInstancing.getValue(inKey);
+    usesInstancing = usesInstanceBuffer || usesBufferlessInstancing;
     m_hasSkinning = defaultMaterialShaderKeyProperties.m_boneCount.getValue(inKey) > 0;
     const auto morphSize = defaultMaterialShaderKeyProperties.m_targetCount.getValue(inKey);
     m_hasMorphing = morphSize > 0;
@@ -190,8 +203,9 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
         ? 1 : defaultMaterialShaderKeyProperties.m_viewCount.getValue(inKey);
     const bool usesViewIndex = defaultMaterialShaderKeyProperties.m_usesViewIndex.getValue(inKey);
 
-    vertexShader.addIncoming("attr_pos", "vec3");
-    if (usesInstancing) {
+    if (meshHasPosition)
+        vertexShader.addIncoming("attr_pos", "vec3");
+    if (usesInstanceBuffer) {
         vertexShader.addIncoming("qt_instanceTransform0", "vec4");
         vertexShader.addIncoming("qt_instanceTransform1", "vec4");
         vertexShader.addIncoming("qt_instanceTransform2", "vec4");
@@ -200,8 +214,9 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
         if (materialAdapter && materialAdapter->usesInstanceIndex())
             vertexShader.addIncoming("qt_instanceIndex", "int");
     } else if (materialAdapter && materialAdapter->usesInstanceIndex()) {
-        // A model that is not instanced is the only instance.
-        vertexShader.addDefinition("qt_instanceIndex", "0");
+        // Without an instance table the draw call numbers the instances: ShaderInstancing,
+        // the command of an IndirectShaderGeometry, or 0 for a model that is not instanced.
+        vertexShader.addDefinition("qt_instanceIndex", "gl_InstanceIndex");
     }
     if (blendParticles) {
         vertexShader.addInclude("particles.glsllib");
@@ -238,8 +253,10 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
                                                      QByteArrayLiteral("qt_customMain"),
                                                      shaderLibraryManager))
         {
-            if (usesInstancing)
+            if (usesInstanceBuffer)
                 insertVertexInstancedMainArgs(snippet);
+            else if (usesBufferlessInstancing)
+                insertVertexBufferlessInstancedMainArgs(snippet);
             else
                 insertVertexMainArgs(snippet);
 
@@ -270,7 +287,12 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
     // These local variables will be used for whole the pipeline
     // instead of each attributes since it is more convenient
     // for adding new routines.
-    vertexShader.append("    vec4 qt_vertPosition = vec4(attr_pos, 1.0);");
+    if (meshHasPosition) {
+        vertexShader.append("    vec4 qt_vertPosition = vec4(attr_pos, 1.0);");
+    } else {
+        // For MAIN() to overwrite through VERTEX, as with qt_vertNormal below.
+        vertexShader.append("    vec4 qt_vertPosition = vec4(0.0, 0.0, 0.0, 1.0);");
+    }
     vertexShader.append("    vec3 qt_vertNormal = vec3(0.0);");
     vertexShader.append("    vec3 qt_vertTangent = vec3(0.0);");
     vertexShader.append("    vec3 qt_vertBinormal = vec3(0.0);");
@@ -282,15 +304,17 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
         vertexShader.append("    ivec4 qt_vertJoints = ivec4(0);");
     if (meshHasJointsAndWeights || m_hasSkinning || hasCustomVertexShader)
         vertexShader.append("    vec4 qt_vertWeights = vec4(0.0);");
-    if (meshHasColors || usesInstancing || blendParticles || hasCustomVertexShader || hasCustomFragmentShader)
+    if (meshHasColors || usesInstanceBuffer || blendParticles || hasCustomVertexShader || hasCustomFragmentShader)
         vertexShader.append("    vec4 qt_vertColor = vec4(1.0);"); // must be 1,1,1,1 to not alter when multiplying with it
 
-    if (!usesInstancing) {
+    // With bufferless instancing, MODELVIEWPROJECTION_MATRIX stays available, for unshaded materials
+    if (!usesInstanceBuffer) {
         if (m_viewCount < 2)
             vertexShader.addUniform("qt_modelViewProjection", "mat4");
         else
             vertexShader.addUniformArray("qt_modelViewProjection", "mat4", m_viewCount);
-    } else {
+    }
+    if (usesInstancing) {
         // Must manualy calculate a MVP
         vertexShader.addUniform("qt_modelMatrix", "mat4");
         vertexShader.addUniform("qt_parentMatrix", "mat4");
@@ -389,26 +413,42 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
         vertexShader.append("    qt_vertWeights = attr_weights;");
     }
 
-    if (usesInstancing) {
-        vertexShader.append("    qt_vertColor *= qt_instanceColor;");
-        vertexShader.append("    mat4 qt_instanceMatrix = mat4(qt_instanceTransform0, qt_instanceTransform1, qt_instanceTransform2, vec4(0.0, 0.0, 0.0, 1.0));");
+    const auto appendInstancedMatrices = [&](const char *instanceMatrix) {
         if (m_hasSkinning)
-            vertexShader.append("    mat4 qt_instancedModelMatrix =  qt_parentMatrix * transpose(qt_instanceMatrix);");
+            vertexShader << "    mat4 qt_instancedModelMatrix = qt_parentMatrix * " << instanceMatrix << ";\n";
         else
-            vertexShader.append("    mat4 qt_instancedModelMatrix =  qt_parentMatrix * transpose(qt_instanceMatrix) * qt_modelMatrix;");
+            vertexShader << "    mat4 qt_instancedModelMatrix = qt_parentMatrix * " << instanceMatrix << " * qt_modelMatrix;\n";
         vertexShader.append("    mat3 qt_instancedNormalMatrix = mat3(transpose(inverse(qt_instancedModelMatrix)));");
         if (m_viewCount < 2)
             vertexShader.append("    mat4 qt_instancedMVPMatrix = qt_viewProjectionMatrix * qt_instancedModelMatrix;");
         else
             vertexShader.append("    mat4 qt_instancedMVPMatrix = qt_viewProjectionMatrix[qt_viewIndex] * qt_instancedModelMatrix;");
+    };
+
+    // Unshaded MAIN runs last and computes POSITION itself
+    const bool customMainRunsLast = materialAdapter->isUnshaded() && hasCustomVertexShader;
+
+    if (usesInstanceBuffer) {
+        vertexShader.append("    qt_vertColor *= qt_instanceColor;");
+        vertexShader.append("    mat4 qt_instanceMatrix = mat4(qt_instanceTransform0, qt_instanceTransform1, qt_instanceTransform2, vec4(0.0, 0.0, 0.0, 1.0));");
+        appendInstancedMatrices("transpose(qt_instanceMatrix)");
+    } else if (usesBufferlessInstancing) {
+        // INSTANCE_TRANSFORM, set by MAIN
+        vertexShader.append("    mat4 qt_bufferlessInstanceTransform = mat4(1.0);");
+        if (customMainRunsLast)
+            appendInstancedMatrices("qt_bufferlessInstanceTransform");
     }
 
-    if (!materialAdapter->isUnshaded() || !hasCustomVertexShader) {
+    if (!customMainRunsLast) {
         vertexShader << "    vec3 qt_uTransform;\n";
         vertexShader << "    vec3 qt_vTransform;\n";
 
         if (hasCustomShadedMain)
-            vertexShader.append(customMainCallWithArguments(usesInstancing));
+            vertexShader.append(customMainCallWithArguments(usesInstanceBuffer, usesBufferlessInstancing));
+
+        // Applied to the vertex after morphing and skinning, like an instance table's
+        if (usesBufferlessInstancing)
+            appendInstancedMatrices("qt_bufferlessInstanceTransform");
 
         if (m_hasMorphing && !hasCustomVertexShader)
             vertexShader.append("    qt_vertPosition.xyz = qt_getTargetPosition(qt_vertPosition.xyz);");
@@ -504,8 +544,8 @@ void QSSGMaterialVertexPipeline::assignOutput(const QByteArray &inVarName, const
 
 void QSSGMaterialVertexPipeline::doGenerateWorldNormal(const QSSGShaderDefaultMaterialKey &inKey)
 {
+    Q_UNUSED(inKey);
     QSSGStageGeneratorBase &vertexGenerator(vertex());
-    const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
     if (!usesInstancing)
         vertexGenerator.addUniform("qt_normalMatrix", "mat3");
     if (m_hasMorphing)
@@ -529,6 +569,7 @@ void QSSGMaterialVertexPipeline::doGenerateWorldNormal(const QSSGShaderDefaultMa
 
 void QSSGMaterialVertexPipeline::doGenerateVarTangent(const QSSGShaderDefaultMaterialKey &inKey)
 {
+    Q_UNUSED(inKey);
     if (m_hasMorphing)
         vertex() << "    qt_vertTangent = qt_getTargetTangent(qt_vertTangent);\n";
     if (m_needsSkinning) {
@@ -536,7 +577,6 @@ void QSSGMaterialVertexPipeline::doGenerateVarTangent(const QSSGShaderDefaultMat
                  << "       qt_vertTangent = (skinMat * vec4(qt_vertTangent, 0.0)).xyz;\n";
 
     }
-    const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
     if (!usesInstancing) {
         if (!m_hasSkinning)
             vertex() << "    qt_varTangent = (qt_modelMatrix * vec4(qt_vertTangent, 0.0)).xyz;\n";
@@ -549,13 +589,13 @@ void QSSGMaterialVertexPipeline::doGenerateVarTangent(const QSSGShaderDefaultMat
 
 void QSSGMaterialVertexPipeline::doGenerateVarBinormal(const QSSGShaderDefaultMaterialKey &inKey)
 {
+    Q_UNUSED(inKey);
     if (m_hasMorphing)
         vertex() << "    qt_vertBinormal = qt_getTargetBinormal(qt_vertBinormal);\n";
     if (m_needsSkinning) {
         vertex() << "    if (qt_vertWeights != vec4(0.0))\n"
                  << "       qt_vertBinormal = (skinMat * vec4(qt_vertBinormal, 0.0)).xyz;\n";
     }
-    const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
     if (!usesInstancing) {
         if (!m_hasSkinning)
             vertex() << "    qt_varBinormal = (qt_modelMatrix * vec4(qt_vertBinormal, 0.0)).xyz;\n";
@@ -575,7 +615,7 @@ bool QSSGMaterialVertexPipeline::hasAttributeInKey(QSSGShaderKeyVertexAttribute:
 void QSSGMaterialVertexPipeline::endVertexGeneration()
 {
     if (materialAdapter->isUnshaded() && materialAdapter->hasCustomShaderSnippet(QSSGShaderCache::ShaderType::Vertex))
-         vertex() << customMainCallWithArguments(usesInstancing);
+        vertex() << customMainCallWithArguments(usesInstanceBuffer, usesBufferlessInstancing);
     vertex().append("}");
 }
 

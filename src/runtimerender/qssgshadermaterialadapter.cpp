@@ -915,6 +915,9 @@ static const QSSGCustomMaterialVariableSubstitution qssg_var_subst_tab[] = {
     { "INSTANCE_DATA", "qt_instanceData", false },
     { "INSTANCE_INDEX", "qt_instanceIndex", false },
 
+    // geometry
+    { "VERTEX_INDEX", "gl_VertexIndex", false },
+
     // morphing
     { "MORPH_POSITION", "qt_getTargetPositionFromTargetId", false },
     { "MORPH_NORMAL", "qt_getTargetNormalFromTargetId", false },

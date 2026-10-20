@@ -259,6 +259,8 @@ static constexpr QByteArrayView qssg_shader_arg_names[] {
     { "FRESNEL_POWER" },
     { "INSTANCE_MODEL_MATRIX" },
     { "INSTANCE_MODELVIEWPROJECTION_MATRIX" },
+    { "INSTANCE_NORMAL_MATRIX" },
+    { "INSTANCE_TRANSFORM" },
     { "UV0" },
     { "UV1" },
     { "VERTEX" },
@@ -333,7 +335,12 @@ const char *QSSGMaterialShaderGenerator::vertexMainArgumentList()
 
 const char *QSSGMaterialShaderGenerator::vertexInstancedMainArgumentList()
 {
-    return "inout vec3 VERTEX, inout vec3 NORMAL, inout vec2 UV0, inout vec2 UV1, inout vec3 TANGENT, inout vec3 BINORMAL, inout ivec4 JOINTS, inout vec4 WEIGHTS, inout vec4 COLOR, inout mat4 INSTANCE_MODEL_MATRIX, inout mat4 INSTANCE_MODELVIEWPROJECTION_MATRIX";
+    return "inout vec3 VERTEX, inout vec3 NORMAL, inout vec2 UV0, inout vec2 UV1, inout vec3 TANGENT, inout vec3 BINORMAL, inout ivec4 JOINTS, inout vec4 WEIGHTS, inout vec4 COLOR, inout mat4 INSTANCE_MODEL_MATRIX, inout mat4 INSTANCE_MODELVIEWPROJECTION_MATRIX, inout mat3 INSTANCE_NORMAL_MATRIX";
+}
+
+const char *QSSGMaterialShaderGenerator::vertexBufferlessInstancedMainArgumentList()
+{
+    return "inout vec3 VERTEX, inout vec3 NORMAL, inout vec2 UV0, inout vec2 UV1, inout vec3 TANGENT, inout vec3 BINORMAL, inout ivec4 JOINTS, inout vec4 WEIGHTS, inout vec4 COLOR, inout mat4 INSTANCE_TRANSFORM";
 }
 
 #define MAX_MORPH_TARGET 8
@@ -657,7 +664,7 @@ struct PassRequirmentsState {
         hasVertexColors = keyProps.m_vertexColorsEnabled.getValue(inKey)
                        || keyProps.m_usesVarColor.getValue(inKey)
                        || keyProps.m_vertexColorsMaskEnabled.getValue(inKey)
-                       || keyProps.m_usesInstancing.getValue(inKey)
+                       || keyProps.m_usesInstanceBuffer.getValue(inKey)
                        || keyProps.m_blendParticles.getValue(inKey);
         hasLighting = keyProps.m_hasLighting.getValue(inKey);
         hasPunctualLights = keyProps.m_hasPunctualLights.getValue(inKey);
@@ -2375,11 +2382,15 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
         usesInvProjectionMatrix = customMaterial->m_renderFlags.testFlag(QSSGRenderCustomMaterial::RenderFlag::InverseProjectionMatrix);
         // ### these should use flags like the above two
         usesViewProjectionMatrix = true;
+        // NORMAL_MATRIX is always declared for custom shaders, also with instancing
+        usesNormalMatrix = true;
     }
 
-    const bool usesInstancing = inProperties.m_usesInstancing.getValue(inKey);
+    const bool usesBufferlessInstancing = inProperties.m_usesBufferlessInstancing.getValue(inKey);
+    const bool usesInstancing = inProperties.m_usesInstanceBuffer.getValue(inKey) || usesBufferlessInstancing;
     if (usesInstancing) {
-        // Instanced calls have to calculate MVP and normalMatrix in the vertex shader
+        // The vertex shader calculates the per-instance MVP and normal matrix,
+        // based on qt_parentMatrix
         usesViewProjectionMatrix = true;
         usesParentMatrix = true;
     } else {
@@ -2430,6 +2441,11 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
             inCameras[0]->calculateViewProjectionMatrix(camGlobalTransform, viewProj);
             viewProj = clipSpaceCorrMatrix * viewProj;
             shaders.setUniform(ubufData, "qt_viewProjectionMatrix", viewProj.constData(), 16 * sizeof(float), &cui.viewProjectionMatrixIdx);
+            if (usesBufferlessInstancing) {
+                // MODELVIEWPROJECTION_MATRIX, matching MODEL_MATRIX
+                const QMatrix4x4 mvp = viewProj * globalInstanceTransform;
+                shaders.setUniform(ubufData, "qt_modelViewProjection", mvp.constData(), 16 * sizeof(float), &cui.modelViewProjectionIdx);
+            }
         } else {
             QVarLengthArray<QMatrix4x4, 2> viewProjections(viewCount);
             for (size_t viewIndex = 0; viewIndex != std::size(camGlobalTransforms); ++viewIndex) {
@@ -2438,6 +2454,12 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
                 viewProjections[viewIndex] = clipSpaceCorrMatrix * viewProjections[viewIndex];
             }
             shaders.setUniformArray(ubufData, "qt_viewProjectionMatrix", viewProjections.constData(), viewCount, QSSGRenderShaderValue::Matrix4x4, &cui.viewProjectionMatrixIdx);
+            if (usesBufferlessInstancing) {
+                QVarLengthArray<QMatrix4x4, 2> mvps(viewCount);
+                for (int viewIndex = 0; viewIndex < viewCount; ++viewIndex)
+                    mvps[viewIndex] = viewProjections[viewIndex] * globalInstanceTransform;
+                shaders.setUniformArray(ubufData, "qt_modelViewProjection", mvps.constData(), viewCount, QSSGRenderShaderValue::Matrix4x4, &cui.modelViewProjectionIdx);
+            }
         }
     }
 
@@ -2459,9 +2481,13 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
             shaders.setUniformArray(ubufData, "qt_modelViewProjection", mvps.constData(), viewCount, QSSGRenderShaderValue::Matrix4x4, &cui.modelViewProjectionIdx);
         }
     }
-    if (usesNormalMatrix)
-        shaders.setUniform(ubufData, "qt_normalMatrix", inNormalMatrix.constData(), 12 * sizeof(float), &cui.normalMatrixIdx,
+    // qt_normalMatrix is derived from qt_modelMatrix, so with instancing it does
+    // not include the instance transform either
+    if (usesNormalMatrix) {
+        const QMatrix3x3 normalMatrix = usesInstancing ? localInstanceTransform.normalMatrix() : inNormalMatrix;
+        shaders.setUniform(ubufData, "qt_normalMatrix", normalMatrix.constData(), 12 * sizeof(float), &cui.normalMatrixIdx,
                             QSSGRhiShaderPipeline::UniformFlag::Mat3); // real size will be 12 floats, setUniform repacks as needed
+    }
     if (usesParentMatrix)
         shaders.setUniform(ubufData, "qt_parentMatrix", globalInstanceTransform.constData(), 16 * sizeof(float));
 

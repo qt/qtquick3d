@@ -742,7 +742,8 @@ struct QSSGShaderDefaultMaterialKeyProperties
     QSSGShaderKeyVertexAttribute m_vertexAttributes;
     QSSGShaderKeyBoolean m_usesFloatJointIndices;
     qsizetype m_stringBufferSizeHint = 0;
-    QSSGShaderKeyBoolean m_usesInstancing;
+    QSSGShaderKeyBoolean m_usesInstanceBuffer;
+    QSSGShaderKeyBoolean m_usesBufferlessInstancing;
     QSSGShaderKeyUnsigned<8> m_targetCount;
     QSSGShaderKeyUnsigned<8> m_targetPositionOffset;
     QSSGShaderKeyUnsigned<8> m_targetNormalOffset;
@@ -801,7 +802,8 @@ struct QSSGShaderDefaultMaterialKeyProperties
         , m_alphaMode("alphaMode")
         , m_vertexAttributes("vertexAttributes")
         , m_usesFloatJointIndices("usesFloatJointIndices")
-        , m_usesInstancing("usesInstancing")
+        , m_usesInstanceBuffer("usesInstanceBuffer")
+        , m_usesBufferlessInstancing("usesBufferlessInstancing")
         , m_targetCount("targetCount")
         , m_targetPositionOffset("targetPositionOffset")
         , m_targetNormalOffset("targetNormalOffset")
@@ -913,7 +915,8 @@ struct QSSGShaderDefaultMaterialKeyProperties
         inVisitor.visit(m_alphaMode);
         inVisitor.visit(m_vertexAttributes);
         inVisitor.visit(m_usesFloatJointIndices);
-        inVisitor.visit(m_usesInstancing);
+        inVisitor.visit(m_usesInstanceBuffer);
+        inVisitor.visit(m_usesBufferlessInstancing);
         inVisitor.visit(m_targetCount);
         inVisitor.visit(m_targetPositionOffset);
         inVisitor.visit(m_targetNormalOffset);

@@ -480,7 +480,13 @@ QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
     const bool create = (rhiBuf == nullptr);
     if (create) {
         auto *rhi = m_contextInterface->rhiContext()->rhi();
-        rhiBuf = rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, requiredSize);
+        // Any storage buffer may hold IndirectShaderGeometry draw commands.
+        // Usage is fixed at creation, and the buffer is typically created
+        // first by the compute pass that writes it.
+        QRhiBuffer::UsageFlags usage = QRhiBuffer::StorageBuffer;
+        if (rhi->isFeatureSupported(QRhi::DrawIndirect))
+            usage |= QRhiBuffer::IndirectBuffer;
+        rhiBuf = rhi->newBuffer(QRhiBuffer::Static, usage, requiredSize);
         if (!rhiBuf->create()) {
             qWarning() << "Failed to create a buffer.";
             delete rhiBuf;
@@ -1519,13 +1525,17 @@ QSSGRenderMesh *QSSGBufferManager::createRenderMesh(const QSSGMesh::Mesh &mesh, 
     QRhiResourceUpdateBatch *rub = bufferUpdateBatch();
     const auto &context = m_contextInterface->rhiContext();
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(context.get());
-    rhi.vertexBuffer = std::make_shared<QSSGRhiBuffer>(*context.get(),
-                                                       QRhiBuffer::Static,
-                                                       QRhiBuffer::VertexBuffer,
-                                                       vertexBuffer.stride,
-                                                       vertexBuffer.data.size());
-    rhi.vertexBuffer->buffer()->setName(debugObjectName.toLatin1()); // this is what shows up in DebugView
-    rub->uploadStaticBuffer(rhi.vertexBuffer->buffer(), vertexBuffer.data);
+    // A zero-size QRhiBuffer cannot be created. The subset still gets its
+    // input assembler state below, just no buffer and no attributes.
+    if (!vertexBuffer.data.isEmpty()) {
+        rhi.vertexBuffer = std::make_shared<QSSGRhiBuffer>(*context.get(),
+                                                           QRhiBuffer::Static,
+                                                           QRhiBuffer::VertexBuffer,
+                                                           vertexBuffer.stride,
+                                                           vertexBuffer.data.size());
+        rhi.vertexBuffer->buffer()->setName(debugObjectName.toLatin1()); // this is what shows up in DebugView
+        rub->uploadStaticBuffer(rhi.vertexBuffer->buffer(), vertexBuffer.data);
+    }
 
     if (!indexBuffer.data.isEmpty()) {
         rhi.indexBuffer = std::make_shared<QSSGRhiBuffer>(*context.get(),
@@ -1632,7 +1642,8 @@ QSSGRenderMesh *QSSGBufferManager::createRenderMesh(const QSSGMesh::Mesh &mesh, 
         }
     }
     rhi.ia.inputLayout.setAttributes(inputAttrs.cbegin(), inputAttrs.cend());
-    rhi.ia.inputLayout.setBindings({ vertexBuffer.stride });
+    if (rhi.vertexBuffer)
+        rhi.ia.inputLayout.setBindings({ vertexBuffer.stride });
     rhi.ia.topology = QSSGRhiHelpers::toTopology(QSSGRenderDrawMode(mesh.drawMode()));
 
     if (rhi.ia.topology == QRhiGraphicsPipeline::TriangleFan && !context->rhi()->isFeatureSupported(QRhi::TriangleFanTopology))
@@ -1648,11 +1659,11 @@ QSSGRenderMesh *QSSGBufferManager::createRenderMesh(const QSSGMesh::Mesh &mesh, 
         for (auto &lod : source.lods)
             subset.lods.append(QSSGRenderSubset::Lod({lod.count, lod.offset, lod.distance}));
 
-
-        if (rhi.vertexBuffer) {
+        // ia unconditionally: ia.topology has no default and is read for
+        // every pipeline this subset is drawn with.
+        subset.rhi.ia = rhi.ia;
+        if (rhi.vertexBuffer)
             subset.rhi.vertexBuffer = rhi.vertexBuffer;
-            subset.rhi.ia = rhi.ia;
-        }
         if (rhi.indexBuffer)
             subset.rhi.indexBuffer = rhi.indexBuffer;
         if (rhi.targetsTexture)
@@ -2201,8 +2212,9 @@ QSSGRenderMesh *QSSGBufferManager::loadRenderMesh(QSSGRenderGeometry *geometry, 
 
     auto [mesh, debugObjectName] = loadFromLightmapFile(options.lightmapPath, options.lightmapKey);
 
-    // We have either a valid lightmap mesh or a geometry with data
-    if (!geometry->meshData().m_vertexBuffer.isEmpty() || mesh.isValid()) {
+    // A valid lightmap mesh, a geometry with data, or a ShaderGeometry.
+    if (!geometry->meshData().m_vertexBuffer.isEmpty() || mesh.isValid()
+        || geometry->meshData().isVertexCountOnly()) {
         QString error;
 
         if (!mesh.isValid()) {
@@ -2279,6 +2291,10 @@ std::unique_ptr<QSSGMeshBVH> QSSGBufferManager::loadMeshBVH(QSSGRenderGeometry *
             }
         }
     }
+
+    // No stored geometry, such as for ShaderGeometry: picking falls back to the bounding box.
+    if (geometry->stride() <= 0 || posOffset < 0)
+        return nullptr;
 
     QSSGMeshBVHBuilder meshBVHBuilder(geometry->vertexBuffer(),
                                       geometry->stride(),

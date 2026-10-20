@@ -60,6 +60,8 @@ struct QSSGMaterialVertexPipeline
     QSSGShaderMaterialAdapter *materialAdapter;
     bool useFloatJointIndices;
     bool hasCustomShadedMain;
+    bool usesInstanceBuffer;
+    bool usesBufferlessInstancing;
     bool usesInstancing;
     bool skipCustomFragmentSnippet;
 
@@ -220,12 +222,12 @@ struct QSSGMaterialVertexPipeline
 
     void generateWorldPosition(const QSSGShaderDefaultMaterialKey &inKey)
     {
+        Q_UNUSED(inKey);
         if (setCode(GenerationFlag::WorldPosition))
             return;
 
         activeStage().addUniform("qt_modelMatrix", "mat4");
         addInterpolationParameter("qt_varWorldPos", "vec3");
-        const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
         if (!usesInstancing) {
             if (m_hasSkinning)
                 vertex().append("    vec3 qt_local_model_world_position = qt_vertPosition.xyz;");
@@ -249,13 +251,13 @@ struct QSSGMaterialVertexPipeline
 
     void generateShadowWorldPosition(const QSSGShaderDefaultMaterialKey &inKey)
     {
+        Q_UNUSED(inKey);
         if (setCode(GenerationFlag::PerspDivWorldPos))
             return;
 
         activeStage().addUniform("qt_modelMatrix", "mat4");
         addInterpolationParameter("qt_varShadowWorldPos", "vec3");
 
-        const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
         if (!usesInstancing) {
             if (m_hasSkinning)
                 vertex().append("    vec4 qt_shadow_world_tmp = qt_vertPosition;");
@@ -306,10 +308,10 @@ struct QSSGMaterialVertexPipeline
         const bool vColorEnabled = defaultMaterialShaderKeyProperties.m_vertexColorsEnabled.getValue(inKey);
         const bool vColorMaskEnabled = defaultMaterialShaderKeyProperties.m_vertexColorsMaskEnabled.getValue(inKey);
         const bool usesVarColor = defaultMaterialShaderKeyProperties.m_usesVarColor.getValue(inKey);
-        const bool usesInstancing = defaultMaterialShaderKeyProperties.m_usesInstancing.getValue(inKey);
+        const bool usesInstanceBuffer = defaultMaterialShaderKeyProperties.m_usesInstanceBuffer.getValue(inKey);
         const bool usesBlendParticles = defaultMaterialShaderKeyProperties.m_blendParticles.getValue(inKey);
 
-        const bool vertexColorsEnabled = (vColorEnabled && meshHasColor) || usesInstancing || usesBlendParticles || usesVarColor;
+        const bool vertexColorsEnabled = (vColorEnabled && meshHasColor) || usesInstanceBuffer || usesBlendParticles || usesVarColor;
         const bool vertexColorsMaskEnabled = (vColorMaskEnabled && meshHasColor);
 
         if (vertexColorsEnabled || vertexColorsMaskEnabled) {

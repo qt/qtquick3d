@@ -156,6 +156,31 @@ private:
     QList<QQuick3DInstanceListEntry *> m_instances;
 };
 
+class Q_QUICK3D_EXPORT QQuick3DShaderInstancing : public QQuick3DInstancing
+{
+    Q_OBJECT
+    QML_NAMED_ELEMENT(ShaderInstancing)
+    QML_ADDED_IN_VERSION(6, 13)
+    Q_PROPERTY(int instanceCount READ instanceCount WRITE setInstanceCount NOTIFY instanceCountChanged FINAL)
+
+public:
+    explicit QQuick3DShaderInstancing(QQuick3DObject *parent = nullptr);
+    ~QQuick3DShaderInstancing() override;
+
+    int instanceCount() const;
+    void setInstanceCount(int instanceCount);
+
+Q_SIGNALS:
+    void instanceCountChanged();
+
+protected:
+    QByteArray getInstanceBuffer(int *instanceCount) override;
+    QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
+
+private:
+    int m_instanceCount = 0;
+};
+
 class Q_QUICK3D_EXPORT QQuick3DFileInstancing : public QQuick3DInstancing
 {
     Q_OBJECT

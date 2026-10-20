@@ -31,6 +31,7 @@ public:
         TriangleFan,
         Triangles
     };
+    Q_ENUM(PrimitiveType)
 
     struct Attribute {
         enum Semantic {
@@ -113,6 +114,7 @@ Q_SIGNALS:
     Q_REVISION(6, 7) void geometryChanged();
 
 protected:
+    explicit QQuick3DGeometry(QQuick3DGeometryPrivate &dd, QQuick3DObject *parent = nullptr);
     QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
     void markAllDirty() override;
 };
