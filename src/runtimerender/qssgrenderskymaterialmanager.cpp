@@ -879,7 +879,7 @@ bool QSSGRenderSkyMaterialManager::renderEnvironmentCube(QSSGRenderSkyMaterial *
     auto *rhi = context->rhi();
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(context.get());
 
-    const quint32 skyElementSize = inSky->updateUniforms(m_context, passKey, fs.mvp, fs.views);
+    const quint32 skyElementSize = inSky->updateUniforms(m_context, passKey, fs.mvp, fs.views, rub);
 
     if (!m_cache.envFaceTargets.renderPassDesc) {
         if (!skyIblCreateFaceTargets(rhi, m_envCubeMap, "SkyMaterialLightProbe procEnvCube"_ba, &m_cache.envFaceTargets))

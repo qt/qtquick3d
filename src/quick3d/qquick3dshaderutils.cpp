@@ -2178,7 +2178,13 @@ QSSGCommand *QQuick3DShaderUtilsRenderPassColorAttachment::cloneCommand()
 
 QQuick3DPropertyChangedTracker::~QQuick3DPropertyChangedTracker()
 {
-
+    // The connections made with m_owner as context go away with the owner, but that
+    // is after the owner's derived class is destroyed, so disconnect them here. The
+    // watchers are standalone objects and need to be cleaned up here as well.
+    for (const Tracked &tracked : std::as_const(m_trackedProperties)) {
+        QObject::disconnect(tracked.destroyedConnection);
+        delete tracked.watcher;
+    }
 }
 
 std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyChangedTracker::createOrUpdateTrackedProperty(const QMetaProperty property,
@@ -2217,40 +2223,26 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
         return QSSGRenderSamplerType::Sampler2D;
     };
 
-    const auto addTextureToUniforms =
-            [&](const char *name, QQuick3DTexture *texture, int propertyIndex) -> QQuick3DPropertyChangedTracker::UniformProperty {
-        QSSGRenderImage *ri = static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(texture)->spatialNode);
-        auto samplerName = QSSGBaseTypeHelpers::toString(getSamplerHint(*texture));
-        if (addWatchers) {
-            if (auto textureProvider = qobject_cast<QQuick3DTextureProviderExtension *>(texture->textureProvider())) {
-                // FIXME? We don't have a way of adding watchers after the initial extraction so switching
-                // textureProvider during runtime will not give a callback.
-                QObject::connect(textureProvider, &QQuick3DTextureProviderExtension::surfaceChanged, m_owner, [this, property, texture]() {
-                    addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
-                });
-            }
-            QObject::connect(texture, &QQuick3DTexture::textureProviderChanged, m_owner, [this, property, texture]() {
-                addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
-            });
-            // Re-register watcher when the texture backend node is (re)created
-            QObject::connect(texture, &QQuick3DTexture::textureInternalChange, m_owner,
-                             [this, property, texture](QQuick3DTextureInternalChange change) {
-                if (change.type == QQuick3DTextureInternalChange::Type::BackendNode)
-                    addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
-            });
+    // A texture property is always exposed as a sampler, also when there is no texture (yet).
+    // The shader needs the sampler declared regardless, and the render side binds a dummy
+    // texture for a null image. The watchers on the texture are (re)bound on every update
+    // so that a texture assigned after the first extraction is tracked as well.
+    const auto addTextureToUniforms = [&](const char *name, QQuick3DTexture *texture) -> UniformProperty {
+        QSSGRenderImage *ri = nullptr;
+        auto samplerType = QSSGRenderSamplerType::Sampler2D;
+        if (texture) {
+            ri = static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(texture)->spatialNode);
+            samplerType = getSamplerHint(*texture);
         }
-
-        return UniformProperty(name, samplerName, QVariant::fromValue(ri), QSSGRenderShaderValue::Texture, propertyIndex);
+        watchTexture(property, texture);
+        return UniformProperty(name, QSSGBaseTypeHelpers::toString(samplerType), QVariant::fromValue(ri),
+                               QSSGRenderShaderValue::Texture, propertyIndex);
     };
 
-    // The TextureInput type needs extra watchers for its properties...
-    const auto addTextureInputWatchers = [&](QMetaProperty property, QQuick3DShaderUtilsTextureInput *textureInput) {
-        QObject::connect(textureInput, &QQuick3DShaderUtilsTextureInput::enabledChanged, m_owner, [this, property, textureInput]() {
-            addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
-        });
-        QObject::connect(textureInput, &QQuick3DShaderUtilsTextureInput::textureChanged, m_owner, [this, property, textureInput]() {
-            addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
-        });
+    const auto addTextureInputToUniforms =
+            [&](const char *name, QQuick3DShaderUtilsTextureInput *textureInput) -> UniformProperty {
+        watchTextureInput(property, textureInput);
+        return addTextureToUniforms(name, textureInput ? textureInput->texture() : nullptr);
     };
 
     const char *name = property.name();
@@ -2261,51 +2253,39 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
 
     const auto type = QSSGShaderUtils::uniformType(propType);
     if (type != QSSGRenderShaderValue::Unknown) {
-        result = UniformProperty(name, QSSGShaderUtils::uniformTypeName(propType), propValue, QSSGShaderUtils::uniformType(propType), propertyIndex);
+        result = UniformProperty(name, QSSGShaderUtils::uniformTypeName(propType), propValue, type, propertyIndex);
         if (addWatchers)
             addPropertyWatcher(property, DirtyPropertyHint::Value);
-    } else {
-        if (propType.id() >= QMetaType::User) {
-            if (QSSGShaderUtils::isTextureType(propType)) {
-                // Also covers properties declared with a subclass, such as CubeMapTexture.
-                if (QQuick3DTexture *texture = QSSGShaderUtils::textureFromValue(propValue)) {
-                    result = addTextureToUniforms(name, texture, propertyIndex);
-                    if (addWatchers)
-                        addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
-                }
-            } else if (propType.id() == qMetaTypeId<QQuick3DShaderUtilsTextureInput *>()) { // For compatibility, also check for texture input types
-                if (QQuick3DShaderUtilsTextureInput *textureInput = property.read(m_owner).value<QQuick3DShaderUtilsTextureInput *>()) {
-                    if (textureInput->texture()) {
-                        result = addTextureToUniforms(property.name(), textureInput->texture(), propertyIndex);
-                        if (addWatchers) {
-                            addTextureInputWatchers(property, textureInput);
-                            addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
-                        }
-                    }
-                }
-            } else if (propType.id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
-                // Watched by the owner's QQuick3DShaderResourceTracker, which also
-                // notices when a null property gets assigned.
-                if (property.read(m_owner).value<QQuick3DShaderStorageBuffer *>())
-                    result = UniformProperty(property.name(), {}, propValue, QSSGRenderShaderValue::StorageBuffer, propertyIndex);
-            } else if (propType.id() == qMetaTypeId<QQuick3DShaderImage *>()) {
-                if (property.read(m_owner).value<QQuick3DShaderImage *>())
-                    result = UniformProperty(property.name(), {}, propValue, QSSGRenderShaderValue::Image, propertyIndex);
-            }
-        } else if (propType == QMetaType(QMetaType::QObjectStar)) {
-            if (QQuick3DTexture *texture = qobject_cast<QQuick3DTexture *>(propValue.value<QObject *>())) {
-                result = addTextureToUniforms(name, texture, propertyIndex);
-                if (addWatchers)
-                    addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
-            } else if (QQuick3DShaderUtilsTextureInput *textureInput = qobject_cast<QQuick3DShaderUtilsTextureInput *>(
-                               propValue.value<QObject *>());
-                       textureInput && textureInput->texture()) {
-                result = addTextureToUniforms(property.name(), textureInput->texture(), propertyIndex);
-                if (addWatchers) {
-                    addTextureInputWatchers(property, textureInput);
-                    addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
-                }
-            }
+    } else if (QSSGShaderUtils::isTextureType(propType)) {
+        // Also covers properties declared with a subclass, such as CubeMapTexture.
+        QQuick3DTexture *texture = QSSGShaderUtils::textureFromValue(propValue);
+        result = addTextureToUniforms(name, texture);
+        if (addWatchers)
+            addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
+    } else if (propType.id() == qMetaTypeId<QQuick3DShaderUtilsTextureInput *>()) {
+        // For compatibility, also check for texture input types
+        auto *textureInput = propValue.value<QQuick3DShaderUtilsTextureInput *>();
+        result = addTextureInputToUniforms(name, textureInput);
+        if (addWatchers)
+            addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
+    } else if (propType.id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
+        // Watched by the owner's QQuick3DShaderResourceTracker, which also
+        // notices when a null property gets assigned.
+        if (propValue.value<QQuick3DShaderStorageBuffer *>())
+            result = UniformProperty(name, {}, propValue, QSSGRenderShaderValue::StorageBuffer, propertyIndex);
+    } else if (propType.id() == qMetaTypeId<QQuick3DShaderImage *>()) {
+        if (propValue.value<QQuick3DShaderImage *>())
+            result = UniformProperty(name, {}, propValue, QSSGRenderShaderValue::Image, propertyIndex);
+    } else if (propType == QMetaType(QMetaType::QObjectStar)) {
+        QObject *object = propValue.value<QObject *>();
+        if (auto *texture = qobject_cast<QQuick3DTexture *>(object)) {
+            result = addTextureToUniforms(name, texture);
+            if (addWatchers)
+                addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
+        } else if (auto *textureInput = qobject_cast<QQuick3DShaderUtilsTextureInput *>(object)) {
+            result = addTextureInputToUniforms(name, textureInput);
+            if (addWatchers)
+                addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
         }
     }
 
@@ -2382,7 +2362,7 @@ void QQuick3DPropertyChangedTracker::addPropertyWatcher(QMetaProperty property, 
         QQuick3DObject *oldObj = nullptr;
         if (!found) {
             QQuick3DPropertyWatcher *watcher = new QQuick3DPropertyWatcher(this, property);
-            it = m_trackedProperties.insert(pid, Tracked { watcher, object, pid });
+            it = m_trackedProperties.insert(pid, Tracked { watcher, object, pid, {} });
         } else {
             oldObj = it->object;
             it->object = object;
@@ -2394,24 +2374,24 @@ void QQuick3DPropertyChangedTracker::addPropertyWatcher(QMetaProperty property, 
             // First check if the object changed
             const bool changed = (oldObj != object);
 
-            // Deref old object
+            // Deref old object. Only this property's connection is removed, since other
+            // properties can refer to the same object.
             if (changed && oldObj) {
                 QQuick3DObjectPrivate::get(oldObj)->derefSceneManager();
-                QObject::disconnect(oldObj, &QObject::destroyed, m_owner, nullptr);
+                QObject::disconnect(it->destroyedConnection);
             }
 
             // Ref new object
             if (changed && object) {
-                QQuick3DObjectPrivate::get(object)->refSceneManager(*sm);
-                QObject::connect(object, &QObject::destroyed, m_owner, [this, property](QObject *obj) {
-                    Q_UNUSED(obj);
+                if (sm)
+                    QQuick3DObjectPrivate::get(object)->refSceneManager(*sm);
+                it->destroyedConnection = QObject::connect(object, &QObject::destroyed, m_owner, [this, property] {
                     addPropertyWatcher(property, DirtyPropertyHint::Reference, nullptr);
                 });
             }
         }
 
-        addDirtyProperty(property.propertyIndex());
-        markTrackedPropertyDirty(property, hint);
+        markPropertyDirty(property, hint);
     }
 }
 
@@ -2420,6 +2400,81 @@ void QQuick3DPropertyChangedTracker::addDirtyProperty(int pid)
     // A plain vector rather than a set, so the storage is reused between frames
     if (std::find(m_dirtyProperties.cbegin(), m_dirtyProperties.cend(), pid) == m_dirtyProperties.cend())
         m_dirtyProperties.push_back(pid);
+}
+
+void QQuick3DPropertyChangedTracker::markPropertyDirty(QMetaProperty property, DirtyPropertyHint hint)
+{
+    addDirtyProperty(property.propertyIndex());
+    markTrackedPropertyDirty(property, hint);
+}
+
+void QQuick3DPropertyChangedTracker::watchTextureInput(QMetaProperty property,
+                                                       QQuick3DShaderUtilsTextureInput *textureInput)
+{
+    TextureWatch &watch = m_textureWatchers[property.propertyIndex()];
+    if (watch.textureInput == textureInput)
+        return;
+
+    for (auto &connection : watch.textureInputConnections)
+        QObject::disconnect(connection);
+    watch.textureInput = textureInput;
+    if (!textureInput)
+        return;
+
+    // Changes to the TextureInput affect which texture is sampled, so report them as
+    // reference changes on the property that holds the TextureInput.
+    const auto onChanged = [this, property] { markPropertyDirty(property, DirtyPropertyHint::Reference); };
+    watch.textureInputConnections[0] = QObject::connect(textureInput, &QQuick3DShaderUtilsTextureInput::enabledChanged,
+                                                        m_owner, onChanged);
+    watch.textureInputConnections[1] = QObject::connect(textureInput, &QQuick3DShaderUtilsTextureInput::textureChanged,
+                                                        m_owner, onChanged);
+}
+
+void QQuick3DPropertyChangedTracker::watchTexture(QMetaProperty property, QQuick3DTexture *texture)
+{
+    TextureWatch &watch = m_textureWatchers[property.propertyIndex()];
+    if (watch.texture == texture)
+        return;
+
+    for (auto &connection : watch.textureConnections)
+        QObject::disconnect(connection);
+    watch.texture = texture;
+    watchTextureProvider(property, texture);
+    if (!texture)
+        return;
+
+    watch.textureConnections[0] = QObject::connect(texture, &QQuick3DTexture::textureProviderChanged, m_owner,
+                                                   [this, property, texture] {
+        watchTextureProvider(property, texture);
+        markPropertyDirty(property, DirtyPropertyHint::Reference);
+    });
+    // The render image is looked up when the property is extracted, so re-extract when the
+    // texture backend node is (re)created.
+    watch.textureConnections[1] = QObject::connect(texture, &QQuick3DTexture::textureInternalChange, m_owner,
+                                                   [this, property](QQuick3DTextureInternalChange change) {
+        if (change.type == QQuick3DTextureInternalChange::Type::BackendNode)
+            markPropertyDirty(property, DirtyPropertyHint::Reference);
+    });
+}
+
+void QQuick3DPropertyChangedTracker::watchTextureProvider(QMetaProperty property, QQuick3DTexture *texture)
+{
+    TextureWatch &watch = m_textureWatchers[property.propertyIndex()];
+    QObject::disconnect(watch.textureProviderConnection);
+    watch.textureProviderConnection = {};
+
+    QQuick3DTextureProviderExtension *textureProvider = nullptr;
+    if (texture)
+        textureProvider = qobject_cast<QQuick3DTextureProviderExtension *>(texture->textureProvider());
+    if (!textureProvider)
+        return;
+
+    // The sampler type follows the provider's sampler hint, so a new surface means re-extracting.
+    watch.textureProviderConnection = QObject::connect(textureProvider,
+                                                       &QQuick3DTextureProviderExtension::surfaceChanged,
+                                                       m_owner, [this, property] {
+        markPropertyDirty(property, DirtyPropertyHint::Reference);
+    });
 }
 
 void QQuick3DPropertyChangedTracker::markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint)
@@ -2470,8 +2525,11 @@ void QQuick3DPropertyWatcher::onValuePropertyChanged()
 
 void QQuick3DPropertyWatcher::onPointerPropertyChanged()
 {
-    m_tracker->addDirtyProperty(m_property.propertyIndex());
-    m_tracker->markTrackedPropertyDirty(m_property, QQuick3DPropertyChangedTracker::DirtyPropertyHint::Reference);;
+    // The referenced object changed, so the scene manager reference has to move with it
+    // (otherwise e.g. a texture assigned later is never synchronized). This also marks the
+    // property dirty.
+    auto *object = m_property.read(m_tracker->m_owner).value<QQuick3DObject *>();
+    m_tracker->addPropertyWatcher(m_property, QQuick3DPropertyChangedTracker::DirtyPropertyHint::Reference, object);
 }
 
 /*!

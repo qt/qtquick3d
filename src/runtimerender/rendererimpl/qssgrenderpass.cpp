@@ -1292,7 +1292,9 @@ void SkyMaterialBackgroundPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRend
     const float adjustY = rhi->isYUpInNDC() ? 1.0f : -1.0f;
     const float exposure = layer->lightProbeSettings.probeExposure;
 
-    skyMaterial.updateBackgroundUniforms(ctx, this, inverseProjections, viewRotations, adjustY, exposure);
+    QRhiResourceUpdateBatch *rub = rhi->nextResourceUpdateBatch();
+    skyMaterial.updateBackgroundUniforms(ctx, this, inverseProjections, viewRotations, adjustY, exposure, rub);
+    rhiCtx->commandBuffer()->resourceUpdate(rub);
 
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
     backgroundSrb = rhiCtxD->srb(skyMaterial.backgroundBindings);

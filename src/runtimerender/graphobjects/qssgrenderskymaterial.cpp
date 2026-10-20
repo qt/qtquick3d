@@ -8,6 +8,7 @@
 #include <QtQuick3DRuntimeRender/private/qssgrhieffectsystem_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgshadermaterialadapter_p.h>
 
+#include <QtCore/qbitarray.h>
 #include <QtCore/qhash.h>
 #include <QtCore/qspan.h>
 #include <QtGui/qvector4d.h>
@@ -173,9 +174,9 @@ static bool skyShaderTexturesReady(const QList<QSSGBaseTypeProperty> &propertyUn
 {
     for (const auto &u : std::as_const(propertyUniforms)) {
         if (u.shaderDataType == QSSGRenderShaderValue::Texture) {
+            // A null image has nothing to wait for, its sampler gets a dummy texture.
             QSSGRenderImage *image = u.value.value<QSSGRenderImage *>();
-            const QSSGRenderImageTexture texture = image ? bufferManager.loadRenderImage(image) : QSSGRenderImageTexture { };
-            if (!image || !texture.m_texture)
+            if (image && !bufferManager.loadRenderImage(image).m_texture)
                 return false;
         }
     }
@@ -186,7 +187,8 @@ static bool skyShaderTexturesReady(const QList<QSSGBaseTypeProperty> &propertyUn
 // cube (updateUniforms) and screen-space (updateBackgroundUniforms) paths.
 static void appendCustomTextureBindings(QSSGRhiShaderPipeline *pipeline,
                                         QSSGRhiShaderResourceBindingList &bindings,
-                                        QSSGRhiContext *rhiCtx)
+                                        QSSGRhiContext *rhiCtx,
+                                        QRhiResourceUpdateBatch *rub)
 {
     int maxSamplerBinding = -1;
     QVector<QShaderDescription::InOutVariable> samplerVars =
@@ -205,14 +207,30 @@ static void appendCustomTextureBindings(QSSGRhiShaderPipeline *pipeline,
     if (maxSamplerBinding < 0)
         return;
 
+    QBitArray samplerBindingsSpecified(maxSamplerBinding + 1);
     const int customTexCount = pipeline->extraTextureCount();
     for (int i = 0; i < customTexCount; ++i) {
         const QSSGRhiTexture &t(pipeline->extraTextureAt(i));
         const int samplerBinding = pipeline->bindingForTexture(t.name);
         if (samplerBinding >= 0) {
+            samplerBindingsSpecified.setBit(samplerBinding);
             QRhiSampler *sampler = rhiCtx->sampler(t.samplerDesc);
             bindings.addTexture(samplerBinding, QRhiShaderResourceBinding::FragmentStage, t.texture, sampler);
         }
+    }
+
+    // Samplers without a texture, such as a null Texture property, get a dummy
+    // texture of the type they are declared with.
+    QRhiSampler *dummySampler = nullptr;
+    for (const QShaderDescription::InOutVariable &var : std::as_const(samplerVars)) {
+        if (samplerBindingsSpecified.testBit(var.binding))
+            continue;
+        if (!dummySampler) {
+            dummySampler = rhiCtx->sampler({ QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                             QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::Repeat });
+        }
+        bindings.addTexture(var.binding, QRhiShaderResourceBinding::FragmentStage,
+                            QSSGRhiHelpers::dummyTextureForSampler(rhiCtx, var.type, rub), dummySampler);
     }
 }
 
@@ -372,7 +390,8 @@ QSSGRhiShaderPipelinePtr QSSGRenderSkyMaterial::ensureBackgroundPipeline(const Q
 quint32 QSSGRenderSkyMaterial::updateUniforms(const QSSGRenderContextInterface &sgContext,
                                               QSSGPassKey passKey,
                                               const QMatrix4x4 &mvp,
-                                              const QVarLengthArray<QMatrix4x4, 6> views)
+                                              const QVarLengthArray<QMatrix4x4, 6> views,
+                                              QRhiResourceUpdateBatch *rub)
 {
     constexpr int cMatrixSize = 64;
 
@@ -434,7 +453,7 @@ quint32 QSSGRenderSkyMaterial::updateUniforms(const QSSGRenderContextInterface &
     rhiCtxD->releaseCachedSrb(bindings);
     bindings = QSSGRhiShaderResourceBindingList();
     bindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, dcd->ubuf, 0, uniformStride, true);
-    appendCustomTextureBindings(iblPassPipeline.get(), bindings, rhiCtx);
+    appendCustomTextureBindings(iblPassPipeline.get(), bindings, rhiCtx, rub);
 
     return uniformStride;
 }
@@ -444,7 +463,8 @@ void QSSGRenderSkyMaterial::updateBackgroundUniforms(const QSSGRenderContextInte
                                                      const QVarLengthArray<QMatrix4x4, 2> &inverseProjections,
                                                      const QVarLengthArray<QMatrix4x4, 2> &viewRotations,
                                                      float adjustY,
-                                                     float exposure)
+                                                     float exposure,
+                                                     QRhiResourceUpdateBatch *rub)
 {
     if (!backgroundPipeline)
         return;
@@ -495,7 +515,7 @@ void QSSGRenderSkyMaterial::updateBackgroundUniforms(const QSSGRenderContextInte
     rhiCtxD->releaseCachedSrb(backgroundBindings);
     backgroundBindings = QSSGRhiShaderResourceBindingList();
     backgroundBindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, dcd->ubuf);
-    appendCustomTextureBindings(backgroundPipeline.get(), backgroundBindings, rhiCtx);
+    appendCustomTextureBindings(backgroundPipeline.get(), backgroundBindings, rhiCtx, rub);
 }
 
 QT_END_NAMESPACE

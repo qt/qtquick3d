@@ -14,6 +14,8 @@ class tst_SkyMaterial : public QQuick3DDataTest
 private slots:
     void initTestCase() override;
     void reloadDoesNotCrash();
+    void nullTextureProperty_data();
+    void nullTextureProperty();
 };
 
 void tst_SkyMaterial::initTestCase()
@@ -41,6 +43,36 @@ void tst_SkyMaterial::reloadDoesNotCrash()
         QImage frame = grab(view.data());
         QVERIFY(!frame.isNull());
     }
+}
+
+void tst_SkyMaterial::nullTextureProperty_data()
+{
+    // Values of SkyMaterial.SkyboxMode
+    QTest::addColumn<int>("skyboxMode");
+    QTest::newRow("cubemap") << 0;
+    QTest::newRow("screen-space") << 1;
+}
+
+void tst_SkyMaterial::nullTextureProperty()
+{
+    // A null texture property is declared as a sampler and bound to a dummy
+    // texture. The sky must not wait for it to load before rendering.
+    QFETCH(int, skyboxMode);
+    QScopedPointer<QQuickView> view(createView(QLatin1String("skymaterial_null_texture.qml"), QSize(64, 64)));
+    QVERIFY(view);
+    view->rootObject()->setProperty("skyboxMode", skyboxMode);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    // The cube map based sky can take a few frames to render.
+    QColor color;
+    for (int i = 0; i < 10; ++i) {
+        const QImage frame = grab(view.data());
+        QVERIFY(!frame.isNull());
+        color = frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        if (color.green() > 200)
+            break;
+    }
+    QVERIFY2(color.green() > 200 && color.red() < 50 && color.blue() < 50, qPrintable(color.name()));
 }
 
 QTEST_MAIN(tst_SkyMaterial)

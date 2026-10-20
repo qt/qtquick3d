@@ -19,6 +19,7 @@ qt_internal_add_test(tst_qquick3dskymaterial
         Qt::Quick3D
     TESTDATA
         data/skymaterial_reload.qml
+        data/skymaterial_null_texture.qml
 )
 
 if(QT_BUILD_STANDALONE_TESTS)

@@ -834,6 +834,7 @@ protected:
         QQuick3DPropertyWatcher *watcher = nullptr;
         QPointer<QQuick3DObject> object;
         int pid = -1;
+        QMetaObject::Connection destroyedConnection;
     };
 
     QHash<int, Tracked> m_trackedProperties;
@@ -842,7 +843,25 @@ protected:
     QList<UniformProperty> m_propertyList; // always sorted by propertyIndex
 
 private:
+    // Watchers on the objects a texture property refers to (TextureInput, Texture and its
+    // texture provider). Rebound whenever the referenced object changes so that textures
+    // assigned after the first extraction are tracked as well.
+    struct TextureWatch
+    {
+        QPointer<QQuick3DShaderUtilsTextureInput> textureInput;
+        QPointer<QQuick3DTexture> texture;
+        QMetaObject::Connection textureInputConnections[2];
+        QMetaObject::Connection textureConnections[2];
+        QMetaObject::Connection textureProviderConnection;
+    };
+
     std::optional<UniformProperty> createOrUpdateTrackedProperty(const QMetaProperty property, bool addWatchers);
+    void markPropertyDirty(QMetaProperty property, DirtyPropertyHint hint);
+    void watchTextureInput(QMetaProperty property, QQuick3DShaderUtilsTextureInput *textureInput);
+    void watchTexture(QMetaProperty property, QQuick3DTexture *texture);
+    void watchTextureProvider(QMetaProperty property, QQuick3DTexture *texture);
+
+    QHash<int, TextureWatch> m_textureWatchers;
     std::vector<int> m_dirtyProperties;
     bool m_extracted = false;
 };

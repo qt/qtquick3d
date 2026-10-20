@@ -60,13 +60,15 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderSkyMaterial : public QSSGRenderGr
     quint32 updateUniforms(const QSSGRenderContextInterface &sgContext,
                            QSSGPassKey passKey,
                            const QMatrix4x4 &mvp,
-                           const QVarLengthArray<QMatrix4x4, 6> views);
+                           const QVarLengthArray<QMatrix4x4, 6> views,
+                           QRhiResourceUpdateBatch *rub);
     void updateBackgroundUniforms(const QSSGRenderContextInterface &sgContext,
                                   QSSGPassKey passKey,
                                   const QVarLengthArray<QMatrix4x4, 2> &inverseProjections,
                                   const QVarLengthArray<QMatrix4x4, 2> &viewRotations,
                                   float adjustY,
-                                  float exposure);
+                                  float exposure,
+                                  QRhiResourceUpdateBatch *rub);
 
     QByteArray fragmentShaderSource;
 

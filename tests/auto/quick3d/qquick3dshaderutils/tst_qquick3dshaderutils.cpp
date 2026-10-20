@@ -45,6 +45,30 @@ protected:
     void markTrackedPropertyDirty(QMetaProperty, DirtyPropertyHint) override { }
 };
 
+// Two C++ texture properties, which unlike QML declared ones get no change
+// notification from the engine when the texture is destroyed, so only the
+// tracker's own handler notices it. Records the properties marked dirty.
+class SharedTextureOwner : public TrackedOwner
+{
+    Q_OBJECT
+    Q_PROPERTY(QQuick3DTexture *first MEMBER first NOTIFY firstChanged)
+    Q_PROPERTY(QQuick3DTexture *second MEMBER second NOTIFY secondChanged)
+public:
+    QQuick3DTexture *first = nullptr;
+    QQuick3DTexture *second = nullptr;
+    QByteArrayList dirtied;
+
+Q_SIGNALS:
+    void firstChanged();
+    void secondChanged();
+
+protected:
+    void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint) override
+    {
+        dirtied.append(property.name());
+    }
+};
+
 class tst_QQuick3DShaderUtils : public QObject
 {
     Q_OBJECT
@@ -53,7 +77,10 @@ private slots:
     void initTestCase();
     void testTrackedReferenceDestroyed();
     void testTrackedReferenceReassigned();
+    void sharedReferenceReassigned();
     void subclassTypedTextureProperty();
+    void nullTextureInputIsExposedAndWatched();
+    void droppedEntryIsReinsertedInOrder();
 };
 
 void tst_QQuick3DShaderUtils::initTestCase()
@@ -90,13 +117,13 @@ void tst_QQuick3DShaderUtils::testTrackedReferenceDestroyed()
 
     texture.reset();
     QCOMPARE(owner->property("second").value<QQuick3DTexture *>(), nullptr);
-    QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "third" }));
+    QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "second", "third" }));
 }
 
 void tst_QQuick3DShaderUtils::testTrackedReferenceReassigned()
 {
-    // A property that went null is no longer in the list. Assigning a texture
-    // to it again must re-insert it, not overwrite the property that follows it.
+    // A null texture keeps its sampler declaration. Reassigning it must preserve
+    // the property order and move the scene manager reference to the new texture.
     QQmlEngine engine;
     QQuick3DSceneManager sceneManager;
     QQmlComponent component(&engine);
@@ -112,15 +139,221 @@ void tst_QQuick3DShaderUtils::testTrackedReferenceReassigned()
     QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "second", "third" }));
 
     owner->setProperty("second", QVariant::fromValue<QQuick3DTexture *>(nullptr));
-    QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "third" }));
+    QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "second", "third" }));
 
     owner->setProperty("second", QVariant::fromValue(texture2.data()));
     QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "second", "third" }));
 
-    // The first texture is still watched, destroying it must not drop the
-    // property that now refers to the second one.
+    // Destroying the previous texture must not affect the replacement.
     texture1.reset();
     QCOMPARE(owner->trackedNames(), QByteArrayList({ "first", "second", "third" }));
+}
+
+void tst_QQuick3DShaderUtils::sharedReferenceReassigned()
+{
+    // Two properties refer to the same texture. Reassigning one of them must not
+    // drop the other one's handling of the texture being destroyed.
+    SharedTextureOwner owner;
+    auto *shared = new QQuick3DTexture;
+    QQuick3DTexture other;
+    QVERIFY(owner.setProperty("first", QVariant::fromValue(shared)));
+    QVERIFY(owner.setProperty("second", QVariant::fromValue(shared)));
+    owner.extractProperties();
+
+    QVERIFY(owner.setProperty("first", QVariant::fromValue(&other)));
+    owner.dirtied.clear();
+
+    delete shared;
+    owner.second = nullptr;
+    QCOMPARE(owner.dirtied, QByteArrayList({ "second" }));
+}
+
+// A minimal QQuick3DPropertyChangedTracker owner that counts the dirty notifications.
+class TrackerObject : public QQuick3DObject, public QQuick3DPropertyChangedTracker
+{
+    Q_OBJECT
+public:
+    TrackerObject()
+        : QQuick3DObject()
+        , QQuick3DPropertyChangedTracker(this, QQuick3DSuperClassInfo<TrackerObject>())
+    {
+    }
+
+    int dirtyCount = 0;
+
+    using QQuick3DPropertyChangedTracker::extractProperties;
+
+    // The object a Reference property currently holds the scene manager reference for.
+    QQuick3DObject *referencedObject(const char *propertyName) const
+    {
+        const auto it = m_trackedProperties.constFind(metaObject()->indexOfProperty(propertyName));
+        return it != m_trackedProperties.cend() ? it->object.data() : nullptr;
+    }
+
+protected:
+    void markTrackedPropertyDirty(QMetaProperty, DirtyPropertyHint) override
+    {
+        ++dirtyCount;
+    }
+};
+
+// Exercises the texture and variant handling of the tracker. The property order matters:
+// 'input' and 'anything' must sort before 'scale' in the extracted list, since the
+// regression being covered is an update of one entry clobbering its successor.
+class TextureObject : public TrackerObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QQuick3DShaderUtilsTextureInput *input READ input WRITE setInput NOTIFY inputChanged)
+    Q_PROPERTY(QVariant anything READ anything WRITE setAnything NOTIFY anythingChanged)
+    Q_PROPERTY(float scale READ scale WRITE setScale NOTIFY scaleChanged)
+public:
+    QQuick3DShaderUtilsTextureInput *input() const { return m_input; }
+    void setInput(QQuick3DShaderUtilsTextureInput *input)
+    {
+        if (m_input == input)
+            return;
+        m_input = input;
+        emit inputChanged();
+    }
+
+    QVariant anything() const { return m_anything; }
+    void setAnything(const QVariant &anything)
+    {
+        if (m_anything == anything)
+            return;
+        m_anything = anything;
+        emit anythingChanged();
+    }
+
+    float scale() const { return m_scale; }
+    void setScale(float scale)
+    {
+        if (qFuzzyCompare(m_scale, scale))
+            return;
+        m_scale = scale;
+        emit scaleChanged();
+    }
+
+    const UniformProperty *find(const QList<UniformProperty> &list, const char *name) const
+    {
+        for (const auto &p : list) {
+            if (p.name == name)
+                return &p;
+        }
+        return nullptr;
+    }
+
+signals:
+    void inputChanged();
+    void anythingChanged();
+    void scaleChanged();
+
+private:
+    QQuick3DShaderUtilsTextureInput *m_input = nullptr;
+    QVariant m_anything;
+    float m_scale = 1.0f;
+};
+
+// Emitted by TextureInput::setTexture() when there is no material or effect ancestor.
+static const char orphanTextureInputWarning[] =
+        "A TextureInput was defined without a CustomMaterial or Effect ancestor. This should be avoided.";
+
+// A TextureInput without a texture must still produce a sampler uniform (the shader refers
+// to it regardless, and a dummy texture gets bound), and assigning a texture later must be
+// noticed; previously such a property was silently dropped and never watched.
+void tst_QQuick3DShaderUtils::nullTextureInputIsExposedAndWatched()
+{
+    TextureObject object;
+    QQuick3DShaderUtilsTextureInput input;
+    object.setInput(&input);
+    object.setAnything(1.0f);
+
+    auto list = object.extractProperties();
+    const auto *entry = object.find(list, "input");
+    QVERIFY(entry);
+    QCOMPARE(entry->shaderDataType, QSSGRenderShaderValue::Texture);
+    QCOMPARE(entry->typeName, QByteArray("sampler2D"));
+    QVERIFY(!entry->value.value<QSSGRenderImage *>());
+
+    const int dirtyBefore = object.dirtyCount;
+
+    QQuick3DTexture texture;
+    QTest::ignoreMessage(QtWarningMsg, orphanTextureInputWarning);
+    input.setTexture(&texture);
+    QCOMPARE(object.dirtyCount, dirtyBefore + 1);
+
+    list = object.extractProperties();
+    entry = object.find(list, "input");
+    QVERIFY(entry);
+    QCOMPARE(entry->shaderDataType, QSSGRenderShaderValue::Texture);
+
+    // Toggling the texture away and back keeps the entry and does not disturb its neighbours.
+    QTest::ignoreMessage(QtWarningMsg, orphanTextureInputWarning);
+    input.setTexture(nullptr);
+    list = object.extractProperties();
+    QVERIFY(object.find(list, "input"));
+    QVERIFY(object.find(list, "anything"));
+    QVERIFY(object.find(list, "scale"));
+    QCOMPARE(list.size(), 3);
+
+    // The texture-level watchers must follow a texture assigned after the first extraction.
+    QTest::ignoreMessage(QtWarningMsg, orphanTextureInputWarning);
+    input.setTexture(&texture);
+    object.extractProperties();
+    const int dirtyBeforeProvider = object.dirtyCount;
+    emit texture.textureProviderChanged();
+    QCOMPARE(object.dirtyCount, dirtyBeforeProvider + 1);
+
+    // Reassigning the pointer property moves the scene manager reference to the new object.
+    QCOMPARE(object.referencedObject("input"), &input);
+    QQuick3DShaderUtilsTextureInput otherInput;
+    const int dirtyBeforeReassign = object.dirtyCount;
+    object.setInput(&otherInput);
+    QCOMPARE(object.dirtyCount, dirtyBeforeReassign + 1);
+    QCOMPARE(object.referencedObject("input"), &otherInput);
+    object.setInput(nullptr);
+    QCOMPARE(object.referencedObject("input"), nullptr);
+    list = object.extractProperties();
+    QVERIFY(object.find(list, "input"));
+}
+
+// An entry that was dropped from the extracted list (a QVariant property changing to an
+// unsupported type) must be re-inserted at its sorted position when it becomes valid again,
+// without overwriting the entry that follows it.
+void tst_QQuick3DShaderUtils::droppedEntryIsReinsertedInOrder()
+{
+    TextureObject object;
+    object.setAnything(1.0f);
+    object.setScale(2.0f);
+
+    auto list = object.extractProperties();
+    QVERIFY(object.find(list, "anything"));
+    QVERIFY(object.find(list, "scale"));
+
+    object.setAnything(QStringLiteral("not a uniform"));
+    list = object.extractProperties();
+    QVERIFY(!object.find(list, "anything"));
+    QVERIFY(object.find(list, "scale"));
+
+    object.setAnything(3.0f);
+    list = object.extractProperties();
+    const auto *anything = object.find(list, "anything");
+    const auto *scale = object.find(list, "scale");
+    QVERIFY(anything);
+    QVERIFY(scale);
+    QCOMPARE(anything->value.toFloat(), 3.0f);
+    QCOMPARE(scale->value.toFloat(), 2.0f);
+    QVERIFY(anything->pid < scale->pid);
+    for (qsizetype i = 1; i < list.size(); ++i)
+        QVERIFY(list.at(i - 1).pid < list.at(i).pid);
+
+    // A change to the successor after the re-insertion used to hit an assert.
+    object.setScale(5.0f);
+    list = object.extractProperties();
+    scale = object.find(list, "scale");
+    QVERIFY(scale);
+    QCOMPARE(scale->value.toFloat(), 5.0f);
+    QCOMPARE(list.size(), 3);
 }
 
 void tst_QQuick3DShaderUtils::subclassTypedTextureProperty()
@@ -155,4 +388,5 @@ TrackedOwner {
 }
 
 QTEST_MAIN(tst_QQuick3DShaderUtils)
+
 #include "tst_qquick3dshaderutils.moc"
