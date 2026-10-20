@@ -41,10 +41,11 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderCustomMaterial : public QSSGRende
 
     struct TextureProperty
     {
-        QQuick3DShaderUtilsTextureInput *texInput = nullptr;
+        QQuick3DShaderUtilsTextureInput *texInput = nullptr; // null for a plain Texture property
         QSSGRenderImage *texImage = nullptr;
         QByteArray name;
         QSSGRenderShaderValue::Type shaderDataType;
+        int pid = -1; // index of the tracked property, -1 for a dynamic property
         QSSGRenderTextureFilterOp minFilterType = QSSGRenderTextureFilterOp::Linear;
         QSSGRenderTextureFilterOp magFilterType = QSSGRenderTextureFilterOp::Linear;
         QSSGRenderTextureFilterOp mipFilterType = QSSGRenderTextureFilterOp::Linear;

@@ -697,6 +697,40 @@ QQuick3DTexture *textureFromValue(const QVariant &value)
     return qobject_cast<QQuick3DTexture *>(value.value<QObject *>());
 }
 
+QByteArray samplerTypeName(const QQuick3DTexture *texture)
+{
+    auto samplerType = QSSGRenderSamplerType::Sampler2D;
+    if (const auto *po = texture ? QQuick3DObjectPrivate::get(texture) : nullptr) {
+        if (auto *textureProvider = qobject_cast<QQuick3DTextureProviderExtension *>(texture->textureProvider())) {
+            switch (textureProvider->samplerHint()) {
+            case QQuick3DTextureProviderExtension::SamplerHint::Sampler2D:
+                samplerType = QSSGRenderSamplerType::Sampler2D;
+                break;
+            case QQuick3DTextureProviderExtension::SamplerHint::Sampler2DArray:
+                samplerType = QSSGRenderSamplerType::Sampler2DArray;
+                break;
+            case QQuick3DTextureProviderExtension::SamplerHint::Sampler3D:
+                samplerType = QSSGRenderSamplerType::Sampler3D;
+                break;
+            case QQuick3DTextureProviderExtension::SamplerHint::SamplerCube:
+                samplerType = QSSGRenderSamplerType::SamplerCube;
+                break;
+            case QQuick3DTextureProviderExtension::SamplerHint::SamplerCubeArray:
+                samplerType = QSSGRenderSamplerType::SamplerCubeArray;
+                break;
+            case QQuick3DTextureProviderExtension::SamplerHint::SamplerBuffer:
+                samplerType = QSSGRenderSamplerType::SamplerBuffer;
+                break;
+            }
+        } else if (po->type == QQuick3DObjectPrivate::Type::ImageCube) {
+            samplerType = QSSGRenderSamplerType::SamplerCube;
+        } else if (texture->textureData() && texture->textureData()->depth() > 0) {
+            samplerType = QSSGRenderSamplerType::Sampler3D;
+        }
+    }
+    return QSSGBaseTypeHelpers::toString(samplerType);
+}
+
 QByteArray toShaderFormat(QQuick3DShaderImage::ImageFormat imageFormat)
 {
     switch (imageFormat) {
@@ -2223,47 +2257,16 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
     std::optional<QQuick3DPropertyChangedTracker::UniformProperty> result;
     const int propertyIndex = property.propertyIndex();
 
-    static auto getSamplerHint = [](const QQuick3DTexture &texture) {
-        if (auto *po = QQuick3DObjectPrivate::get(&texture)) {
-            if (po->type == QQuick3DObjectPrivate::Type::TextureProvider) {
-                auto textureProvider = static_cast<QQuick3DTextureProviderExtension *>(texture.textureProvider());
-                switch (textureProvider->samplerHint()) {
-                case QQuick3DTextureProviderExtension::SamplerHint::Sampler2D:
-                    return QSSGRenderSamplerType::Sampler2D;
-                case QQuick3DTextureProviderExtension::SamplerHint::Sampler2DArray:
-                    return QSSGRenderSamplerType::Sampler2DArray;
-                case QQuick3DTextureProviderExtension::SamplerHint::Sampler3D:
-                    return QSSGRenderSamplerType::Sampler3D;
-                case QQuick3DTextureProviderExtension::SamplerHint::SamplerCube:
-                    return QSSGRenderSamplerType::SamplerCube;
-                case QQuick3DTextureProviderExtension::SamplerHint::SamplerCubeArray:
-                    return QSSGRenderSamplerType::SamplerCubeArray;
-                case QQuick3DTextureProviderExtension::SamplerHint::SamplerBuffer:
-                    return QSSGRenderSamplerType::SamplerBuffer;
-                }
-            } else if (po->type == QQuick3DObjectPrivate::Type::ImageCube) {
-                return QSSGRenderSamplerType::SamplerCube;
-            } else if (texture.textureData() && texture.textureData()->depth() > 0) {
-                return QSSGRenderSamplerType::Sampler3D;
-            }
-        }
-
-        return QSSGRenderSamplerType::Sampler2D;
-    };
-
     // A texture property is always exposed as a sampler, also when there is no texture (yet).
     // The shader needs the sampler declared regardless, and the render side binds a dummy
     // texture for a null image. The watchers on the texture are (re)bound on every update
     // so that a texture assigned after the first extraction is tracked as well.
     const auto addTextureToUniforms = [&](const char *name, QQuick3DTexture *texture) -> UniformProperty {
         QSSGRenderImage *ri = nullptr;
-        auto samplerType = QSSGRenderSamplerType::Sampler2D;
-        if (texture) {
+        if (texture)
             ri = static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(texture)->spatialNode);
-            samplerType = getSamplerHint(*texture);
-        }
         watchTexture(property, texture);
-        return UniformProperty(name, QSSGBaseTypeHelpers::toString(samplerType), QVariant::fromValue(ri),
+        return UniformProperty(name, QSSGShaderUtils::samplerTypeName(texture), QVariant::fromValue(ri),
                                QSSGRenderShaderValue::Texture, propertyIndex);
     };
 

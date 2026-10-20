@@ -13,7 +13,12 @@
 #include <QtQuick3D/private/qquick3dshaderimage_p.h>
 #include <QtQuick3D/private/qquick3dshaderstoragebuffer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
+#include <QtQuick3D/private/qquick3dcustommaterial_p.h>
+#include <QtQuick3D/qquick3dtextureproviderextension.h>
+#include <QtQuick3DRuntimeRender/private/qssgrendercustommaterial_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
+#include <ssg/qssgrendercontextcore.h>
+#include <QtGui/private/qrhi_p.h>
 
 #ifdef QT_STATIC
 // Static builds need the QML plugins explicitly imported, since the test loads
@@ -106,9 +111,13 @@ private slots:
     void nullSubclassTypedTextureProperty();
     void nullTextureInputIsExposedAndWatched();
     void droppedEntryIsReinsertedInOrder();
+    void providerSamplerType_data();
+    void providerSamplerType();
     void trackedSceneReferences_data();
     void trackedSceneReferences();
     void unreferencedTextureIsNotDereferenced();
+    void customMaterialSamplerChanges_data();
+    void customMaterialSamplerChanges();
 };
 
 void tst_QQuick3DShaderUtils::initTestCase()
@@ -384,6 +393,103 @@ void tst_QQuick3DShaderUtils::droppedEntryIsReinsertedInOrder()
     QCOMPARE(list.size(), 3);
 }
 
+class ShaderMaterial : public QQuick3DCustomMaterial
+{
+    Q_OBJECT
+    Q_PROPERTY(QQuick3DTexture *tex MEMBER texture NOTIFY textureChanged)
+    Q_PROPERTY(QQuick3DShaderUtilsTextureInput *input MEMBER input NOTIFY inputChanged)
+public:
+    QQuick3DTexture *texture = nullptr;
+    QQuick3DShaderUtilsTextureInput *input = nullptr;
+    using QQuick3DCustomMaterial::extractProperties;
+    using QQuick3DCustomMaterial::updateSpatialNode;
+
+Q_SIGNALS:
+    void textureChanged();
+    void inputChanged();
+};
+
+void tst_QQuick3DShaderUtils::providerSamplerType_data()
+{
+    using Hint = QQuick3DTextureProviderExtension::SamplerHint;
+    QTest::addColumn<Hint>("hint");
+    QTest::addColumn<QByteArray>("samplerType");
+    QTest::newRow("2d") << Hint::Sampler2D << QByteArray("sampler2D");
+    QTest::newRow("2d-array") << Hint::Sampler2DArray << QByteArray("sampler2DArray");
+    QTest::newRow("3d") << Hint::Sampler3D << QByteArray("sampler3D");
+    QTest::newRow("cube") << Hint::SamplerCube << QByteArray("samplerCube");
+    QTest::newRow("cube-array") << Hint::SamplerCubeArray << QByteArray("samplerCubeArray");
+    QTest::newRow("buffer") << Hint::SamplerBuffer << QByteArray("samplerBuffer");
+}
+
+void tst_QQuick3DShaderUtils::providerSamplerType()
+{
+    QFETCH(QQuick3DTextureProviderExtension::SamplerHint, hint);
+    QFETCH(QByteArray, samplerType);
+
+    QQuick3DTextureProviderExtension provider;
+    provider.setSamplerHint(hint);
+    QQuick3DTexture texture;
+    texture.setTextureProvider(&provider);
+    QCOMPARE(QSSGShaderUtils::samplerTypeName(&texture), samplerType);
+}
+
+void tst_QQuick3DShaderUtils::customMaterialSamplerChanges_data()
+{
+    QTest::addColumn<bool>("wrapped");
+    QTest::newRow("texture") << false;
+    QTest::newRow("texture-input") << true;
+}
+
+void tst_QQuick3DShaderUtils::customMaterialSamplerChanges()
+{
+    QFETCH(bool, wrapped);
+    QRhiNullInitParams params;
+    std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::Null, &params));
+    QVERIFY(rhi);
+    QQuick3DWindowAttachment attachment(nullptr);
+    attachment.setRci(std::make_shared<QSSGRenderContextInterface>(rhi.get()));
+    QQuick3DSceneManager manager;
+    manager.wattached = &attachment;
+
+    ShaderMaterial material;
+    QQuick3DShaderUtilsTextureInput input(&material);
+    if (wrapped)
+        QVERIFY(material.setProperty("input", QVariant::fromValue(&input)));
+    QQuick3DObjectPrivate::get(&material)->refSceneManager(manager);
+    const auto sampler = wrapped ? QByteArray("input") : QByteArray("tex");
+    material.setFragmentShaderCode(QString::fromLatin1("void MAIN() { BASE_COLOR = vec4(float(textureSize(%1, 0).x)); }")
+                                  .arg(QString::fromLatin1(sampler)));
+    std::unique_ptr<QSSGRenderCustomMaterial> node(
+            static_cast<QSSGRenderCustomMaterial *>(material.updateSpatialNode(nullptr)));
+    QVERIFY(node);
+    const auto initialKey = node->m_shaderPathKey[0];
+
+    const auto setTexture = [&](QQuick3DTexture *texture) {
+        if (wrapped)
+            input.setTexture(texture);
+        else
+            material.setProperty("tex", QVariant::fromValue(texture));
+        material.updateSpatialNode(node.get());
+    };
+
+    QQuick3DTexture texture2d;
+    setTexture(&texture2d);
+    QCOMPARE(node->m_shaderPathKey[0], initialKey);
+
+    QQuick3DCubeMapTexture cube;
+    setTexture(&cube);
+    const auto cubeKey = node->m_shaderPathKey[0];
+    QVERIFY(cubeKey != initialKey);
+
+    QQuick3DCubeMapTexture otherCube;
+    setTexture(&otherCube);
+    QCOMPARE(node->m_shaderPathKey[0], cubeKey);
+
+    setTexture(nullptr);
+    QCOMPARE(node->m_shaderPathKey[0], initialKey);
+}
+
 void tst_QQuick3DShaderUtils::subclassTypedTextureProperty()
 {
     // A property declared with a subclass of Texture is a texture property as well.
@@ -548,6 +654,7 @@ void tst_QQuick3DShaderUtils::trackedSceneReferences_data()
 {
     QTest::addColumn<QByteArray>("owner");
     QTest::newRow("tracked-owner") << QByteArray("tracked-owner");
+    QTest::newRow("custom-material") << QByteArray("custom-material");
 }
 
 template<typename T>
@@ -589,6 +696,8 @@ void tst_QQuick3DShaderUtils::trackedSceneReferences()
     QFETCH(QByteArray, owner);
     if (owner == "tracked-owner")
         verifyTrackedSceneReferences<TextureOwner>();
+    else if (owner == "custom-material")
+        verifyTrackedSceneReferences<ShaderMaterial>();
     else
         QFAIL("Unknown owner type");
 }

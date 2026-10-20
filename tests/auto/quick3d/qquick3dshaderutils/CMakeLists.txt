@@ -18,6 +18,7 @@ qt_internal_add_test(tst_qquick3dshaderutils
         Qt::Quick
         Qt::Quick3D
         Qt::Quick3DPrivate
+        Qt::Quick3DRuntimeRenderPrivate
     TESTDATA "dummy_imports.qml"
 )
 

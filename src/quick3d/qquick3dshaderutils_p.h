@@ -59,6 +59,8 @@ Q_QUICK3D_EXPORT QSSGRenderShaderValue::Type uniformType(QMetaType type);
 Q_QUICK3D_EXPORT bool isTextureType(QMetaType type);
 // The texture held by a property value of such a type, or null.
 Q_QUICK3D_EXPORT QQuick3DTexture *textureFromValue(const QVariant &value);
+// The GLSL sampler type to declare for a texture (sampler2D for a null texture).
+Q_QUICK3D_EXPORT QByteArray samplerTypeName(const QQuick3DTexture *texture);
 }
 
 class Q_QUICK3D_EXPORT QQuick3DShaderUtilsTextureInput : public QQuick3DObject

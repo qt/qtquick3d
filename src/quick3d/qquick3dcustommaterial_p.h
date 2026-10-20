@@ -26,7 +26,7 @@
 
 QT_BEGIN_NAMESPACE
 
-class Q_QUICK3D_EXPORT QQuick3DCustomMaterial : public QQuick3DMaterial
+class Q_QUICK3D_EXPORT QQuick3DCustomMaterial : public QQuick3DMaterial, public QQuick3DPropertyChangedTracker
 {
     Q_OBJECT
     Q_PROPERTY(ShadingMode shadingMode READ shadingMode WRITE setShadingMode NOTIFY shadingModeChanged)
@@ -126,9 +126,9 @@ protected:
     void itemChange(ItemChange, const ItemChangeData &) override;
     void markAllDirty() override;
     static void markDirty(QQuick3DCustomMaterial &that, QQuick3DCustomMaterial::Dirty type);
+    void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint) override;
 
 private Q_SLOTS:
-    void onPropertyDirty();
     void onTextureDirty();
     void onShaderResourceDirty();
 
