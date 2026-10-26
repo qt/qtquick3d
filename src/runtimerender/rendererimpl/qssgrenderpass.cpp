@@ -2823,6 +2823,9 @@ void UserComputePass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &da
     QSSG_ASSERT(rhiCtx->rhi()->isRecordingFrame(), return);
     ComputeUserPassData passData;
     prepareComputePass(renderer, data, passNode, passData, key);
+    // A pass that was due but is skipped keeps its execution for a later frame.
+    if (!passData.m_computeBindings || !passData.m_computePipeline)
+        data.requestUserRenderPassManager()->deferExecution(*renderer.contextInterface()->bufferManager(), *passNode);
     userPassData[passNode] = passData;
 }
 

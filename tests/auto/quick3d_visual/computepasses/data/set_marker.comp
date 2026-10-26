@@ -1,0 +1,16 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Sets counters[0] to value, provided it held requiredPrevious (any value when
+// negative). Otherwise sets it to 99, which no check expects.
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+STORAGE_BUFFER(counters, "coherent") {
+    uint count[];
+}
+
+void main()
+{
+    const bool ok = requiredPrevious < 0 || count[0] == uint(requiredPrevious);
+    count[0] = ok ? uint(value) : 99u;
+}

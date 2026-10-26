@@ -220,6 +220,9 @@ public:
 
     void registerUserRenderPassManager(const QSSGUserRenderPassManagerPtr &userPassManager);
 
+    quint64 lastExecutionSerial(const QSSGRenderUserPassBase &pass) const { return computePassExecutions.value(&pass, 0); }
+    void setLastExecutionSerial(const QSSGRenderUserPassBase &pass, quint64 serial) { computePassExecutions[&pass] = serial; }
+
 private:
     void clear();
     QRhiResourceUpdateBatch *bufferUpdateBatch();
@@ -282,6 +285,7 @@ private:
 
     using QSSGUserRenderPassManagerWeakPtr = std::weak_ptr<QSSGUserRenderPassManager>;
     std::vector<QSSGUserRenderPassManagerWeakPtr> userRenderPassManagers;
+    QHash<const QSSGRenderUserPassBase *, quint64> computePassExecutions;
 
     QRhiResourceUpdateBatch *bufferUpdates = nullptr;
     QMutex meshBufferMutex;

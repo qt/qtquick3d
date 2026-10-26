@@ -42,6 +42,12 @@ public:
         Error,
     };
 
+    enum class ExecutionStage : quint8
+    {
+        StartOfFrame,
+        PreColor,
+    };
+
     static constexpr DirtyFlag DirtyMask { std::numeric_limits<FlagT>::max() };
 
     bool isDirty(DirtyFlag flag = DirtyMask) const
@@ -76,6 +82,7 @@ public:
     // stable tiebreak when ordering scheduled passes with equal nesting depth,
     // so the render order does not depend on when a provider scheduled a pass.
     quint32 m_declarationOrder = 0;
+    ExecutionStage m_executionStage = ExecutionStage::PreColor;
 
     ~QSSGRenderUserPassBase() override;
 

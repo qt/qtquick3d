@@ -28,6 +28,11 @@ QT_BEGIN_NAMESPACE
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderComputePass : public QSSGRenderUserPassBase
 {
 public:
+    enum class ExecutionMode : quint8 {
+        EveryFrame,
+        OnRequest
+    };
+
     QSSGRenderComputePass();
     ~QSSGRenderComputePass();
 
@@ -41,15 +46,19 @@ public:
         multiviewWarningShown = false;
         pipelineWarningShown = false;
         bindingWarningShown = false;
+        startOfFrameChecked = false;
     }
 
     QSSGUserComputeShader computeShader;
+    ExecutionMode executionMode = ExecutionMode::EveryFrame;
+    quint64 executionSerial = 0;
     bool dispatchGroupsWarningShown = false;
     bool dispatchMultiWarningShown = false;
     bool dispatchMissingWarningShown = false;
     bool multiviewWarningShown = false;
     bool pipelineWarningShown = false;
     bool bindingWarningShown = false;
+    bool startOfFrameChecked = false;
 };
 
 using QSSGRenderComputePassPtr = std::shared_ptr<QSSGRenderComputePass>;

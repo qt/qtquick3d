@@ -110,6 +110,14 @@ private slots:
     void testBufferProviderReplaced();
     void testComputeResultExtensionApi_data();
     void testComputeResultExtensionApi();
+    void testExecutionModes();
+    void testStageChange();
+    void testStageOrder();
+    void testNestedStage();
+    void testNestedStageThroughRenderPass();
+
+private:
+    bool countsMatch(QQuickView *view, QObject *verifyPass, const QList<int> &expected);
 };
 
 void tst_ComputePasses::initTestCase()
@@ -586,6 +594,152 @@ void tst_ComputePasses::testComputeResultExtensionApi()
 
     QVERIFY2((passed & expected) == expected,
              ComputeResultExtension::describeMissingChecks(passed, expected).constData());
+}
+
+// Sets the counters that verify_counts.comp expects, renders a few frames that
+// change nothing but the verifying pass, and checks the result of the last one.
+bool tst_ComputePasses::countsMatch(QQuickView *view, QObject *verifyPass, const QList<int> &expected)
+{
+    for (int i = 0; i < 4; ++i)
+        verifyPass->setProperty(("expected" + QByteArray::number(i)).constData(), expected.value(i));
+    QImage result;
+    for (int frame = 0; frame < 3; ++frame) {
+        verifyPass->setProperty("tick", verifyPass->property("tick").toInt() + 1);
+        result = grab(view);
+        if (result.isNull())
+            return false;
+    }
+    return comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ);
+}
+
+void tst_ComputePasses::testExecutionModes()
+{
+    // Counters, in order: onRequestPass, onRequestOuterPass,
+    // onRequestInnerPass nested in it, and disabledPass.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("execution_modes.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QObject *root = view->rootObject();
+    QObject *verifyPass = root->findChild<QObject *>(QLatin1String("verifyPass"));
+    QObject *onRequestPass = root->findChild<QObject *>(QLatin1String("onRequestPass"));
+    QObject *onRequestOuterPass = root->findChild<QObject *>(QLatin1String("onRequestOuterPass"));
+    QObject *onRequestInnerPass = root->findChild<QObject *>(QLatin1String("onRequestInnerPass"));
+    QObject *disabledPass = root->findChild<QObject *>(QLatin1String("disabledPass"));
+    QVERIFY(verifyPass && onRequestPass && onRequestOuterPass && onRequestInnerPass && disabledPass);
+
+    // OnRequest executes once at startup, and then waits for a request.
+    // A disabled pass keeps its initial execution until it is enabled.
+    QVERIFY(countsMatch(view.data(), verifyPass, { 1, 1, 1, 0 }));
+
+    // Two requests before a frame execute once.
+    QVERIFY(QMetaObject::invokeMethod(onRequestPass, "requestExecution"));
+    QVERIFY(QMetaObject::invokeMethod(onRequestPass, "requestExecution"));
+    QVERIFY(countsMatch(view.data(), verifyPass, { 2, 1, 1, 0 }));
+
+    // A nested pass executing does not execute the pass it is nested in.
+    QVERIFY(QMetaObject::invokeMethod(onRequestInnerPass, "requestExecution"));
+    QVERIFY(countsMatch(view.data(), verifyPass, { 2, 1, 2, 0 }));
+
+    QVERIFY(QMetaObject::invokeMethod(onRequestOuterPass, "requestExecution"));
+    QVERIFY(countsMatch(view.data(), verifyPass, { 2, 2, 2, 0 }));
+
+    QVERIFY(disabledPass->setProperty("groups", 1));
+    QVERIFY(countsMatch(view.data(), verifyPass, { 2, 2, 2, 1 }));
+}
+
+void tst_ComputePasses::testStageChange()
+{
+    // In nested_stage_renderpass.qml, verifyPass sees the 2 it expects only
+    // when startPass executes in the StartOfFrame stage, and markerPass,
+    // nested in it, executes there too, before it.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("nested_stage_renderpass.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QObject *startPass = view->rootObject()->findChild<QObject *>(QLatin1String("startPass"));
+    QVERIFY(startPass);
+
+    const auto lastOfFrames = [this, &view]() {
+        QImage result;
+        for (int frame = 0; frame < 3; ++frame)
+            result = grab(view.data());
+        return result;
+    };
+
+    QImage result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
+
+    // In the PreColor stage, verifyPass, declared first, executes before
+    // startPass and sees the 1 set by markerPass.
+    QVERIFY(startPass->setProperty("executionStage", 1)); // ComputePass.PreColor
+    result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::red, FUZZ));
+
+    // Moving startPass back also moves markerPass, or startPass would find
+    // the previous frame's value, and verifyPass would see 1 again.
+    QVERIFY(startPass->setProperty("executionStage", 0)); // ComputePass.StartOfFrame
+    result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
+}
+
+void tst_ComputePasses::testStageOrder()
+{
+    // A StartOfFrame pass executes before every PreColor pass,
+    // regardless of nesting and declaration order; see stage_order.qml.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("stage_order.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result;
+    for (int frame = 0; frame < 3; ++frame) {
+        result = grab(view.data());
+        QVERIFY(!result.isNull());
+    }
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
+}
+
+void tst_ComputePasses::testNestedStage()
+{
+    // Counters, in order: outerPass, copying counter 1, and innerPass nested
+    // in it; see nested_stage.qml.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("nested_stage.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QObject *root = view->rootObject();
+    QObject *verifyPass = root->findChild<QObject *>(QLatin1String("verifyPass"));
+    QObject *outerPass = root->findChild<QObject *>(QLatin1String("outerPass"));
+    QObject *innerPass = root->findChild<QObject *>(QLatin1String("innerPass"));
+    QVERIFY(verifyPass && outerPass && innerPass);
+
+    // innerPass executes in outerPass's StartOfFrame stage, before it, so
+    // outerPass copies the new value in the same frame, both at startup and
+    // when both are requested.
+    QVERIFY(countsMatch(view.data(), verifyPass, { 1, 1 }));
+
+    QVERIFY(QMetaObject::invokeMethod(innerPass, "requestExecution"));
+    QVERIFY(QMetaObject::invokeMethod(outerPass, "requestExecution"));
+    QVERIFY(countsMatch(view.data(), verifyPass, { 2, 2 }));
+}
+
+void tst_ComputePasses::testNestedStageThroughRenderPass()
+{
+    // A pass nested in a RenderPass nested in a StartOfFrame pass executes
+    // in that stage; see nested_stage_renderpass.qml.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("nested_stage_renderpass.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result;
+    for (int frame = 0; frame < 3; ++frame) {
+        result = grab(view.data());
+        QVERIFY(!result.isNull());
+    }
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
 }
 
 QTEST_MAIN(tst_ComputePasses)

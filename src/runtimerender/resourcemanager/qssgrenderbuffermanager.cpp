@@ -1896,6 +1896,8 @@ void QSSGBufferManager::releaseUserRenderPass(const QSSGRenderUserPassBase &upas
     if (const auto &context = m_contextInterface->rhiContext(); context && context->isValid())
         QSSGRhiContextPrivate::get(context.get())->cleanupDrawCallDataForUserPass(&upass);
 
+    computePassExecutions.remove(&upass);
+
     // Go through the user pass managers and tell them to unschedule this pass
     std::vector<QSSGUserRenderPassManagerWeakPtr> activeManagers;
     activeManagers.reserve(userRenderPassManagers.size());

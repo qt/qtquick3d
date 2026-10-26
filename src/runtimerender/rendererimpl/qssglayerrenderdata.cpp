@@ -3057,7 +3057,9 @@ void QSSGLayerRenderData::prepareForRender()
     {
         const auto &userRenderPassManager = requestUserRenderPassManager();
         userRenderPassManager->updateUserPassOrder(layerTreeWasDirty); // NOTE: If the tree was dirty we need to force an update.
-        userRenderPasses.userPasses = userRenderPassManager->scheduledUserPasses();
+        const bool willRender = !renderedCameras.isEmpty() && layerPrepResult.isLayerVisible();
+        userRenderPassManager->selectPassesForFrame(*renderer->contextInterface()->bufferManager(), willRender,
+                                                     earlyUserPasses.userPasses, userRenderPasses.userPasses);
     }
 
     // Set required texture flags if a compute pass that will run is using them,
@@ -3193,6 +3195,9 @@ void QSSGLayerRenderData::prepareForRender()
 
     // Prepare passes
     QSSG_ASSERT(activePasses.isEmpty(), activePasses.clear());
+    if (earlyUserPasses.hasData())
+        activePasses.push_back(&earlyUserPasses);
+
     // If needed, generate a depth texture with the opaque objects. This
     // and normal and the SSAO texture must come first since other passes may want to
     // expose these textures to their shaders.
@@ -3426,7 +3431,7 @@ QSSGLayerRenderData::~QSSGLayerRenderData()
         const QSSGRenderPass *passes[] = { &shadowMapPass, &reflectionMapPass, &zPrePassPass, &ssaoMapPass,
                                            &depthMapPass, &depthMapPassMS, &skyMaterialPass, &screenMapPass,
                                            &reflectionPass, &item2DPass, &skyboxPass, &skyMaterialBackgroundPass,
-                                           &skyboxCubeMapPass, &userRenderPasses, &opaquePass, &transparentPass,
+                                           &skyboxCubeMapPass, &earlyUserPasses, &userRenderPasses, &opaquePass, &transparentPass,
                                            &oitRenderPass, &oitCompositePass, &infiniteGridPass, &debugDrawPass,
                                            &normalPass, &motionVectorMapPass };
         for (const QSSGRenderPass *pass : passes)

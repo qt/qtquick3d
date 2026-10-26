@@ -463,6 +463,7 @@ public:
     SkyboxPass skyboxPass;
     SkyMaterialBackgroundPass skyMaterialBackgroundPass;
     SkyboxCubeMapPass skyboxCubeMapPass;
+    UserPassBase earlyUserPasses;
     UserPassBase userRenderPasses;
     static constexpr size_t USERPASSES = 3; // See QSSGRenderLayer::RenderExtensionMode::Count
     UserExtensionPass userPasses[USERPASSES];

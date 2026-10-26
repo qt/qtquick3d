@@ -652,6 +652,14 @@ static QVector3D tonemapRgb(const QVector3D &c, QQuick3DSceneEnvironment::QQuick
     return c;
 }
 
+static QSSGRenderUserPassBase::ExecutionStage declaredExecutionStage(const QQuick3DObject *pass)
+{
+    const auto *computePass = qobject_cast<const QQuick3DComputePass *>(pass);
+    return computePass && computePass->executionStage() == QQuick3DComputePass::StartOfFrame
+            ? QSSGRenderUserPassBase::ExecutionStage::StartOfFrame
+            : QSSGRenderUserPassBase::ExecutionStage::PreColor;
+}
+
 void QQuick3DSceneRenderer::synchronize(QQuick3DViewport *view3D, const QSize &size, float dpr)
 {
     Q_TRACE_SCOPE(QSSG_synchronize, view3D, size, dpr);
@@ -855,19 +863,27 @@ void QQuick3DSceneRenderer::synchronize(QQuick3DViewport *view3D, const QSize &s
             // grouping, for example) are transparent and do not affect the
             // order. RenderPass ancestors count regardless of their role, so
             // the order is stable when a pass's role flips at runtime.
+            //
+            // A pass executes in the earliest stage of itself and its
+            // ancestors, so that it still executes before them.
             for (QSSGRenderUserPassBase *userPass : std::as_const(sm->userRenderPasses)) {
                 userPass->m_nestingDepth = 0;
+                userPass->m_executionStage = QSSGRenderUserPassBase::ExecutionStage::PreColor;
                 if (userPass->isSubPass())
                     continue;
                 const QQuick3DObject *fo = sm->lookUpNode(userPass);
                 if (!fo)
                     continue; // Property-referenced pass without a parent; depth 0.
                 quint32 depth = 0;
+                auto stage = declaredExecutionStage(fo);
                 for (QQuick3DObject *p = fo->parentItem(); p; p = p->parentItem()) {
-                    if (QSSGRenderGraphObjectUtils::isUserRenderPass(QQuick3DObjectPrivate::get(p)->type))
-                        ++depth;
+                    if (!QSSGRenderGraphObjectUtils::isUserRenderPass(QQuick3DObjectPrivate::get(p)->type))
+                        continue;
+                    ++depth;
+                    stage = qMin(stage, declaredExecutionStage(p));
                 }
                 userPass->m_nestingDepth = depth;
+                userPass->m_executionStage = stage;
             }
             quint32 declarationOrder = 0;
             for (QSSGRenderUserPassBase *userPass : std::as_const(sm->userRenderPasses)) {

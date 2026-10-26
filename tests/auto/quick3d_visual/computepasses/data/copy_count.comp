@@ -1,0 +1,14 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Copies counters[source] into counters[target].
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+STORAGE_BUFFER(counters, "coherent") {
+    uint count[];
+}
+
+void main()
+{
+    count[target] = count[source];
+}

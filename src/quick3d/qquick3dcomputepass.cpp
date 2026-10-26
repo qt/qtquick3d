@@ -28,20 +28,23 @@ QT_BEGIN_NAMESPACE
 
     A ComputePass becomes active for a scene when it is placed as a child
     of a \l View3D, a \l Node, or another pass. Within a single frame, a
-    ComputePass runs after the scene's internal preparation passes, which
-    produce the depth, normal, and ambient occlusion textures, the shadow
-    maps, the screen texture, the reflection probes, and the textures of
-    texture provider extensions, and before the scene's main opaque and
-    transparent rendering. Its results are therefore visible to the main
-    rendering and the effects of the same frame, but not to those
-    preparation passes.
+    ComputePass by default executes after the scene's internal preparation
+    passes, which produce the depth, normal, and ambient occlusion textures,
+    the shadow maps, the screen texture, the reflection probes, and the
+    textures of texture provider extensions, and before the scene's main
+    pass. Its results are therefore visible to the main pass and the effects
+    of the same frame, but not to those preparation passes. See
+    \l executionStage for executing the pass before them. By default the pass
+    executes in every rendered frame; see \l executionMode and
+    \l requestExecution() for executing it only when needed.
 
-    \note If the results of a ComputePass change what the preparation passes
-    render, for example a buffer that a \l CustomMaterial uses to displace
-    vertices, those passes use the results of the previous frame: the shadow
-    maps, \c DEPTH_TEXTURE, \c SCREEN_TEXTURE, the ambient occlusion, and
-    the reflection probes are one frame behind the main rendering, and see
-    uninitialized content in the first frame.
+    \note If the results of a ComputePass in the default stage change what the
+    preparation passes render, for example a buffer that a \l CustomMaterial
+    uses to displace vertices, those passes use the results of the previous
+    frame: the shadow maps, \c DEPTH_TEXTURE, \c SCREEN_TEXTURE, the ambient
+    occlusion, and the reflection probes are one frame behind the main
+    pass, and see uninitialized content in the first frame. Set
+    \l executionStage to \c ComputePass.StartOfFrame to avoid this.
 
     The order against other passes, \l RenderPass and ComputePass alike, is
     expressed by nesting: a nested pass runs before its parent, so a pass
@@ -142,9 +145,11 @@ QT_BEGIN_NAMESPACE
             \li \c sampler2D
             \li A copy of the scene's opaque color buffer, captured in a dedicated
                 pass that runs before the ComputePass itself. Because a ComputePass
-                always runs before the scene's main opaque and transparent
-                rendering (see above), this does \e{not} include transparent
-                objects, the skybox, or anything drawn by an Effect.
+                runs before the scene's main pass (see above), this does
+                \e{not} include transparent objects, the skybox, or anything
+                drawn by an Effect.
+                Not available in the \c ComputePass.StartOfFrame
+                \l executionStage.
         \row
             \li \c DEPTH_TEXTURE
             \li \c sampler2D
@@ -324,6 +329,10 @@ QSSGRenderGraphObject *QQuick3DComputePass::updateSpatialNode(QSSGRenderGraphObj
         computePassNode = new QSSGRenderComputePass;
         markAllDirty();
     }
+
+    computePassNode->executionMode = QSSGRenderComputePass::ExecutionMode(m_executionMode);
+    computePassNode->executionSerial = m_executionSerial;
+    clearDirty(Dirty::StateDirty);
 
     auto &uniformProps = computePassNode->computeShader.propertyUniforms;
 
@@ -545,6 +554,152 @@ void QQuick3DComputePass::setComputeShader(const QUrl &computeShader)
     m_computeShader = computeShader;
     emit computeShaderChanged();
     markDirty(ComputeShaderDirty);
+}
+
+/*!
+    \qmlproperty enumeration ComputePass::executionMode
+
+    This property determines in which frames the pass executes.
+
+    \value ComputePass.EveryFrame
+        The pass executes in every frame the View3D renders. This is the
+        default.
+    \value ComputePass.OnRequest
+        The pass executes once when it first can, and after that once for
+        each call to \l requestExecution().
+
+    Use \c OnRequest for a pass that initializes data, and for a pass whose
+    input changes only occasionally, calling \l requestExecution() when the
+    input changes:
+
+    \qml
+    PerspectiveCamera {
+        id: camera
+        onScenePositionChanged: cullPass.requestExecution()
+    }
+
+    ComputePass {
+        id: cullPass
+        executionMode: ComputePass.OnRequest
+        computeShader: "cull.comp"   // reads CAMERA_POSITION
+    }
+    \endqml
+
+    A pass that is due to execute but cannot, for example because its shader
+    failed to compile or the View3D has no camera, keeps the request until
+    it can. A pass whose \l Dispatch has a group count of 0 does not execute,
+    so a pass is disabled by setting a group count to 0. An \c OnRequest pass
+    executes once when it is enabled if it has a request pending, including
+    the initial one.
+
+    \note A ComputePass does not by itself cause the View3D to render, except
+    when \l requestExecution() is called: with \c EveryFrame, the pass
+    executes only in the frames that are rendered for some other reason.
+
+    \note A pass is not needed just to initialize a \l ShaderStorageBuffer:
+    it is filled with zeros whenever its storage is allocated, unless
+    \l{ShaderStorageBuffer::zeroInitialized}{zeroInitialized} is \c false.
+    For occasional resets, such as restarting a simulation, use
+    \l{ShaderStorageBuffer::requestClear()}{requestClear()}.
+
+    \sa requestExecution(), ShaderStorageBuffer::requestClear()
+*/
+QQuick3DComputePass::ExecutionMode QQuick3DComputePass::executionMode() const
+{
+    return m_executionMode;
+}
+
+void QQuick3DComputePass::setExecutionMode(ExecutionMode executionMode)
+{
+    if (m_executionMode == executionMode)
+        return;
+    m_executionMode = executionMode;
+    emit executionModeChanged();
+    markDirty(StateDirty);
+}
+
+/*!
+    \qmlproperty enumeration ComputePass::executionStage
+
+    This property determines where in the frame the pass executes. The
+    stages are listed in the order they execute in.
+
+    \value ComputePass.StartOfFrame
+        The pass executes before any of the built-in passes, and before
+        texture and buffer provider extensions. This stage is meant for
+        producing data that the built-in passes consume, for example a
+        buffer a vertex shader reads, so that the shadow maps are rendered
+        from the same data as the scene. A pass in this stage cannot rely on
+        the built-in textures: \c SCREEN_TEXTURE, \c DEPTH_TEXTURE,
+        \c AO_TEXTURE, and \c NORMAL_ROUGHNESS_TEXTURE are not available
+        to it, and the shadow maps, when the scene has them, are from the
+        previous frame, and do not exist yet in the first frame. Similarly,
+        the output of a texture or buffer provider extension, such as a
+        \l{ShaderStorageBuffer::bufferProvider}{bufferProvider}, is from the
+        previous frame.
+    \value ComputePass.PreColor
+        The pass executes together with the scene's \l{RenderPass}{RenderPasses},
+        after the built-in passes that produce the depth, normal, ambient
+        occlusion, and screen textures, the shadow maps, and the reflection
+        probes, and before the main pass, which renders the scene's opaque
+        and transparent objects. This is the default.
+
+    A pass never executes in a later stage than a pass it is nested in, so
+    that a nested pass always executes before its ancestors. A pass therefore
+    executes in the earliest of its own stage and the stages of the passes
+    it is nested in. A \l RenderPass nested in a ComputePass in the
+    \c StartOfFrame stage executes in that stage too, with the same
+    limitations on the built-in textures. A pass
+    that only produces data for a \c StartOfFrame pass does not need to set
+    the stage itself:
+
+    \qml
+    ComputePass {
+        id: consumer
+        executionMode: ComputePass.OnRequest
+        executionStage: ComputePass.StartOfFrame
+
+        ComputePass {
+            id: producer
+            // Executes in the StartOfFrame stage, before consumer.
+        }
+    }
+    \endqml
+*/
+QQuick3DComputePass::ExecutionStage QQuick3DComputePass::executionStage() const
+{
+    return m_executionStage;
+}
+
+void QQuick3DComputePass::setExecutionStage(ExecutionStage executionStage)
+{
+    if (m_executionStage == executionStage)
+        return;
+    m_executionStage = executionStage;
+    emit executionStageChanged();
+    if (QQuick3DSceneManager *sceneManager = QQuick3DObjectPrivate::get(this)->sceneManager)
+        sceneManager->userRenderPassesDirty = true;
+    markDirty(StateDirty);
+}
+
+/*!
+    \qmlmethod void ComputePass::requestExecution()
+
+    Requests that the pass executes in the next frame. This also makes the
+    View3D render that frame, so the request does not wait for something
+    else to change in the scene. Several calls before that frame result in
+    a single execution. A request made while the pass cannot execute, for
+    example while the View3D is not rendering, is kept until it can. When
+    several View3D objects in the same window show the scene the pass
+    belongs to, the pass executes in only one of them per request, since
+    they share its buffers and images.
+
+    This works with any \l executionMode.
+*/
+void QQuick3DComputePass::requestExecution()
+{
+    ++m_executionSerial;
+    markDirty(StateDirty);
 }
 
 QT_END_NAMESPACE

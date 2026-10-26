@@ -148,13 +148,18 @@ consumer that frame, not only its parent. The relative render order of passes
 at the same nesting depth is not defined; use nesting to express an ordering
 requirement.
 
-All user passes, \l RenderPass and \l ComputePass alike, run after the scene's
-internal preparation passes (depth, normal, and ambient occlusion textures,
-shadow maps, the screen texture, reflection probes, and texture provider
-extensions) and before the main opaque and transparent rendering. Their output
-is available to the main rendering of the same frame, but when the preparation
-passes use it, for example through a material that also renders into the shadow
-maps, they see the output of the previous frame.
+By default, user passes, \l RenderPass and \l ComputePass alike, run after the
+scene's internal preparation passes (depth, normal, and ambient occlusion
+textures, shadow maps, the screen texture, reflection probes, and texture
+provider extensions) and before the main pass, which renders the scene's opaque
+and transparent objects. Their output is available to the main pass of the same
+frame, but when the preparation passes use it, for example through a material
+that also renders into the shadow maps, they see the output of the previous
+frame. A ComputePass whose \l{ComputePass::executionStage}{executionStage} is
+\c ComputePass.StartOfFrame executes before the preparation passes instead, so
+they see its output from the same frame. Nesting still decides the order: a
+pass nested in a \c StartOfFrame ComputePass executes in that stage as well,
+before its ancestor.
 
 Nesting affects ordering only; a nested pass still renders into its own render
 target, and its output is consumed through a \l RenderOutputProvider. To render
@@ -396,14 +401,23 @@ render any geometry -- it is used to prepare or process data, typically into a \
 (an explicitly-sized, formatted GPU image) or a \l ShaderStorageBuffer (a GPU storage buffer), that
 a \l RenderPass, a \l CustomMaterial, an \l Effect, or another ComputePass reads afterwards.
 
-A ComputePass always runs before the scene's main opaque and transparent rendering, regardless
-of where it is declared relative to \l RenderPass objects in the same View3D. The order among
+By default, a ComputePass executes together with the \l RenderPass objects, before the scene's
+main pass, regardless of where it is declared relative to them in the same View3D. A ComputePass
+whose \l{ComputePass::executionStage}{executionStage} is \c ComputePass.StartOfFrame executes
+before every built-in pass instead, so that the shadow maps and the other built-in textures are
+also rendered from what it produces. Such a pass cannot rely on the built-in textures itself, and
+sees the output of texture and buffer provider extensions from the previous frame. The order among
 the passes themselves follows the nesting rules in \l{Pass Ordering}: a pass nested inside
 another runs before it, so a ComputePass that produces data for a pass, or for another
 ComputePass, is declared inside that consumer. This makes it naturally suited to preparing data
 that the rest of the frame consumes -- for example, building a light-cluster lookup table,
 generating a procedural texture, or computing per-voxel volumetric lighting data -- rather
 than to producing the final displayed image itself.
+
+A ComputePass executes in every rendered frame unless its
+\l{ComputePass::executionMode}{executionMode} is \c ComputePass.OnRequest, in which case it
+executes once when it first can, and after that once for each call to
+\l{ComputePass::requestExecution()}{requestExecution()}.
 
 \qml
 View3D {

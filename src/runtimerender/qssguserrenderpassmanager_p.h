@@ -27,6 +27,8 @@ QT_BEGIN_NAMESPACE
 
 class QSSGRenderUserPass;
 class QSSGRenderUserPassBase;
+class QSSGRenderComputePass;
+class QSSGBufferManager;
 
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGUserRenderPassManager
 {
@@ -63,6 +65,10 @@ public:
 
     const UserPassSet &scheduledUserPasses() const { return m_scheduledUserPasses; }
 
+    void selectPassesForFrame(QSSGBufferManager &bufferManager, bool willRender,
+                              UserPassSet &startOfFramePasses, UserPassSet &preColorPasses);
+    void deferExecution(QSSGBufferManager &bufferManager, const QSSGRenderComputePass &pass);
+
     void releaseAll(QSSGRhiResourceRegistry *registry);
 
     static constexpr size_t maxUserPassSlots() { return 16; }
@@ -77,6 +83,9 @@ private:
 
     friend class QSSGBufferManager;
 
+    bool hasPendingExecution(const QSSGBufferManager &bufferManager, const QSSGRenderComputePass &pass) const;
+    void markExecuted(QSSGBufferManager &bufferManager, const QSSGRenderComputePass &pass);
+
     // The render targets of the passes rendered by this layer. The QRhiTextures
     // backing them are owned by the QSSGRhiContext, see QSSGManagedRhiTexture.
     QHash<const QSSGRenderUserPass *, QSSGRhiRenderableTextureV2Ptr> m_renderPassRenderTargets;
@@ -89,6 +98,7 @@ private:
     size_t m_userPassSlotsUsed = 0;
 
     bool m_passlistDirty = false;
+    bool m_hasComputePasses = false;
 };
 
 using QSSGUserRenderPassManagerPtr = std::shared_ptr<QSSGUserRenderPassManager>;

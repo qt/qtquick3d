@@ -6,6 +6,9 @@
 #include "qssguserrenderpassmanager_p.h"
 #include "graphobjects/qssgrenderuserpass_p.h"
 
+#include "graphobjects/qssgrendercomputepass_p.h"
+#include "resourcemanager/qssgrenderbuffermanager_p.h"
+
 QT_BEGIN_NAMESPACE
 
 QSSGUserRenderPassManager::QSSGUserRenderPassManager(Private)
@@ -96,9 +99,84 @@ void QSSGUserRenderPassManager::updateUserPassOrder(bool forceUpdate)
                 return a->m_nestingDepth > b->m_nestingDepth;
             return a->m_declarationOrder < b->m_declarationOrder;
         });
+        m_hasComputePasses = std::any_of(m_scheduledUserPasses.cbegin(), m_scheduledUserPasses.cend(), [](const QSSGRenderUserPassBase *pass) {
+            return pass->type == QSSGRenderGraphObject::Type::ComputePass;
+        });
     }
 
     m_passlistDirty = false;
+}
+
+static void warnIfStartOfFramePassUsesSceneTextures(QSSGRenderComputePass &pass)
+{
+    // The shader's needs are only known once it is finalized.
+    if (!pass.isReady() || std::exchange(pass.startOfFrameChecked, true))
+        return;
+    const QSSGUserComputeShader &shader = pass.computeShader;
+    if (shader.needsScreenTextures || shader.needsShadowsDirectional || shader.needsShadowsPositional) {
+        qWarning("ComputePass: a pass in the StartOfFrame stage, including one nested in a StartOfFrame pass, "
+                 "executes before the screen, depth, ambient occlusion, normal and shadow map textures are rendered, "
+                 "and cannot rely on them.");
+    }
+}
+
+// A request is only consumed when the pass will execute: the frame is
+// rendered, and the pass can dispatch. A pass that cannot is still selected,
+// so that prepareComputePass() warns about why.
+void QSSGUserRenderPassManager::selectPassesForFrame(QSSGBufferManager &bufferManager, bool willRender,
+                                                     UserPassSet &startOfFramePasses, UserPassSet &preColorPasses)
+{
+    startOfFramePasses.clear();
+    if (!m_hasComputePasses) {
+        preColorPasses = m_scheduledUserPasses;
+        return;
+    }
+
+    preColorPasses.clear();
+    for (QSSGRenderUserPassBase *userPass : std::as_const(m_scheduledUserPasses)) {
+        auto *computePass = userPass->type == QSSGRenderGraphObject::Type::ComputePass
+                ? static_cast<QSSGRenderComputePass *>(userPass)
+                : nullptr;
+        if (computePass) {
+            if (computePass->executionMode == QSSGRenderComputePass::ExecutionMode::OnRequest
+                && !hasPendingExecution(bufferManager, *computePass)) {
+                continue;
+            }
+            if (willRender && computePass->willDispatch())
+                markExecuted(bufferManager, *computePass);
+        }
+        if (userPass->m_executionStage == QSSGRenderUserPassBase::ExecutionStage::StartOfFrame) {
+            if (computePass)
+                warnIfStartOfFramePassUsesSceneTextures(*computePass);
+            startOfFramePasses.push_back(userPass);
+        } else {
+            // Check again if the pass moves to the StartOfFrame stage later.
+            if (computePass)
+                computePass->startOfFrameChecked = false;
+            preColorPasses.push_back(userPass);
+        }
+    }
+}
+
+// The serial rather than a per-frame flag, so that a request is kept until
+// the pass executes. It is kept per window, with the buffers the pass writes,
+// so that it outlives the layer, and View3Ds sharing a scene execute a request
+// once.
+bool QSSGUserRenderPassManager::hasPendingExecution(const QSSGBufferManager &bufferManager,
+                                                    const QSSGRenderComputePass &pass) const
+{
+    return bufferManager.lastExecutionSerial(pass) != pass.executionSerial;
+}
+
+void QSSGUserRenderPassManager::markExecuted(QSSGBufferManager &bufferManager, const QSSGRenderComputePass &pass)
+{
+    bufferManager.setLastExecutionSerial(pass, pass.executionSerial);
+}
+
+// Any serial other than the current one leaves the execution pending.
+void QSSGUserRenderPassManager::deferExecution(QSSGBufferManager &bufferManager, const QSSGRenderComputePass &pass)
+{
+    bufferManager.setLastExecutionSerial(pass, pass.executionSerial - 1);
 }
 
 qsizetype QSSGUserRenderPassManager::acquireUserPassSlot()
