@@ -431,8 +431,12 @@ void QQuick3DParticleLineParticle::updateLineBuffer(LineParticleUpdateNode *upda
         totalCount += m_fadeOutData.size();
     }
 
-    if (node->m_particleBuffer.particleCount() != totalCount)
-        node->m_particleBuffer.resizeLine(totalCount, m_segmentCount + 1);
+    // particleCount() is in points (lines * points per line), not lines
+    const int pointsPerLine = m_segmentCount + 1;
+    if (node->m_particleBuffer.particleCount() != totalCount * pointsPerLine
+        || node->m_particleBuffer.segments() != pointsPerLine) {
+        node->m_particleBuffer.resizeLine(totalCount, pointsPerLine);
+    }
 
     if (!totalCount) return;
 
