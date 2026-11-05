@@ -1297,8 +1297,7 @@ void SkyMaterialBackgroundPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRend
     skyMaterial.updateBackgroundUniforms(ctx, this, inverseProjections, viewRotations, adjustY, exposure, rub);
     rhiCtx->commandBuffer()->resourceUpdate(rub);
 
-    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
-    backgroundSrb = rhiCtxD->srb(skyMaterial.backgroundBindings);
+    backgroundSrb = skyMaterial.backgroundSrb;
 
     switch (skyMaterial.skyboxMode) {
     case QSSGRenderSkyMaterial::SkyboxMode::ScreenSpaceHalf:
@@ -1389,12 +1388,14 @@ void SkyMaterialBackgroundPass::renderPass(QSSGRenderer &renderer)
                                                  QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::Repeat });
         QSSGRhiShaderResourceBindingList bindings;
         bindings.addTexture(0, QRhiShaderResourceBinding::FragmentStage, offscreenTexture->texture, sampler);
-        QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
-        QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+        QRhiShaderResourceBindings *srb = upscaleSrb.srb(rhiCtx->rhi(), bindings);
 
-        QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, upscaleShader.get());
-        renderer.rhiQuadRenderer()->recordRenderQuad(rhiCtx.get(), &ps, srb, rpDesc,
-                                                     { QSSGRhiQuadRenderer::UvCoords | QSSGRhiQuadRenderer::DepthTest | QSSGRhiQuadRenderer::RenderBehind });
+        // Without an srb only the quad is skipped
+        if (QSSG_GUARD(srb)) {
+            QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, upscaleShader.get());
+            renderer.rhiQuadRenderer()->recordRenderQuad(rhiCtx.get(), &ps, srb, rpDesc,
+                                                         { QSSGRhiQuadRenderer::UvCoords | QSSGRhiQuadRenderer::DepthTest | QSSGRhiQuadRenderer::RenderBehind });
+        }
     } else {
         QSSG_ASSERT(pipeline && backgroundSrb, return);
         QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, pipeline.get());
@@ -1632,11 +1633,7 @@ void DebugDrawPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
 
         QSSGRhiShaderResourceBindingList bindings;
         bindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage, dcd.ubuf);
-        if (!dcd.srb || bindings != dcd.bindings) {
-            rhiCtxD->releaseCachedSrb(dcd.bindings);
-            dcd.srb = rhiCtxD->srb(bindings);
-            dcd.bindings = bindings;
-        }
+        rhiCtxD->srb(dcd, bindings);
 
         rhiCtx->commandBuffer()->resourceUpdate(rub);
     }
@@ -1833,7 +1830,7 @@ void OITRenderPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
 
         bindings.addUniformBuffer(0, QRhiShaderResourceBinding::FragmentStage, ubuf);
 
-        clearSrb = rhiCtxD->srb(bindings);
+        clearSrb = rhiCtxD->srb(dcd, bindings);
 
         ps.targetBlend[0].srcAlpha = QRhiGraphicsPipeline::One;
         ps.targetBlend[0].srcColor = QRhiGraphicsPipeline::One;
@@ -2030,7 +2027,7 @@ void OITRenderPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
         bindings.addImageLoadStore(1, QRhiShaderResourceBinding::FragmentStage, rhiAuxiliaryImage->texture, 0);
 #endif
 
-        clearSrb = rhiCtxD->srb(bindings);
+        clearSrb = rhiCtxD->srb(dcd, bindings);
 
         renderer.rhiQuadRenderer()->prepareQuad(rhiCtx.get(), rub);
 
@@ -2169,7 +2166,7 @@ void OITCompositePass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &d
         bindings.addTexture(1, QRhiShaderResourceBinding::FragmentStage, rhiAccumTexture->texture, sampler);
         bindings.addTexture(2, QRhiShaderResourceBinding::FragmentStage, rhiRevealageTexture->texture, sampler);
 
-        compositeSrb = rhiCtxD->srb(bindings);
+        compositeSrb = weightedBlendedCompositeSrb.srb(rhiCtx->rhi(), bindings);
     } else if (method == QSSGRenderLayer::OITMethod::LinkedList) {
 #ifdef QSSG_OIT_USE_BUFFERS
         rhiABuffer = data.getOitRenderContext().aBuffer;
@@ -2229,7 +2226,7 @@ void OITCompositePass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &d
                                                          QRhiSampler::ClampToEdge });
         bindings.addTexture(3, QRhiShaderResourceBinding::FragmentStage, rhiOverflowTexture, overflowSampler);
 
-        compositeSrb = rhiCtxD->srb(bindings);
+        compositeSrb = rhiCtxD->srb(dcd, bindings);
     }
 }
 

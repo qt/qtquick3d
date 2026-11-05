@@ -877,7 +877,6 @@ bool QSSGRenderSkyMaterialManager::renderEnvironmentCube(QSSGRenderSkyMaterial *
 {
     const auto &context = m_context.rhiContext();
     auto *rhi = context->rhi();
-    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(context.get());
 
     const quint32 skyElementSize = inSky->updateUniforms(m_context, passKey, fs.mvp, fs.views, rub);
 
@@ -886,8 +885,8 @@ bool QSSGRenderSkyMaterialManager::renderEnvironmentCube(QSSGRenderSkyMaterial *
             return false;
     }
 
-    QRhiShaderResourceBindings *envSrb = rhiCtxD->srb(inSky->bindings);
-    Q_ASSERT(envSrb);
+    QRhiShaderResourceBindings *envSrb = inSky->envSrb;
+    QSSG_ASSERT(envSrb, return false);
 
     if (!m_cache.envMapPipeline) {
         m_cache.envMapPipeline = createPrefilterPipeline(rhi,

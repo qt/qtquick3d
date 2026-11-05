@@ -398,7 +398,6 @@ public:
 private:
     QPointer<QQuick3DQuadTextureProvider> m_ext;
 
-    QSSGRhiShaderResourceBindingList m_srbBindings;
     QSSGRhiShaderPipelinePtr m_shaderPipeline;
 
     std::unique_ptr<QRhiBuffer> m_vertexBuffer;
@@ -410,7 +409,7 @@ private:
     std::unique_ptr<QRhiRenderPassDescriptor> m_renderPassDesc;
 
     std::unique_ptr<QRhiGraphicsPipeline> m_graphicsPipeline;
-    QRhiShaderResourceBindings* m_srb = nullptr; // not owned
+    QRhiShaderResourceBindings* m_srb = nullptr; // owned by the draw call data
 };
 
 QSSGQuadTextureProvider::QSSGQuadTextureProvider(QQuick3DQuadTextureProvider *ext) : m_ext(ext) { }
@@ -535,7 +534,8 @@ void QSSGQuadTextureProvider::prepareRender(QSSGFrameData &data)
     const bool pipelineDirty = !m_graphicsPipeline || (dirtyFlag & QQuick3DQuadTextureProvider::Dirty::Format)
             || (dirtyFlag & QQuick3DQuadTextureProvider::Dirty::FragmentShader);
     // SRB only needs rebuild when texture bindings may have changed
-    const bool srbDirty = pipelineDirty || trackedPropertyDirty || !m_srb;
+    // (or when the draw call data, and with it the srb, was released)
+    const bool srbDirty = pipelineDirty || trackedPropertyDirty || !m_srb || m_srb != dcd->srb;
 
     // Update uniforms / textures
     if (trackedPropertyDirty || dimensionsDirty) {
@@ -576,9 +576,8 @@ void QSSGQuadTextureProvider::prepareRender(QSSGFrameData &data)
 
     // SRB rebuild
     if (srbDirty) {
-        rhiCtxD->releaseCachedSrb(m_srbBindings);
-        m_srbBindings = QSSGRhiShaderResourceBindingList();
-        m_srbBindings.addUniformBuffer(0, QRhiShaderResourceBinding::FragmentStage, dcd->ubuf);
+        QSSGRhiShaderResourceBindingList bindings;
+        bindings.addUniformBuffer(0, QRhiShaderResourceBinding::FragmentStage, dcd->ubuf);
 
         // Add textures (mostly copy pasta from addOpaqueDepthPrePassBindings())
         int maxSamplerBinding = -1;
@@ -602,12 +601,12 @@ void QSSGQuadTextureProvider::prepareRender(QSSGFrameData &data)
                 const int samplerBinding = m_shaderPipeline->bindingForTexture(t.name);
                 if (samplerBinding >= 0) {
                     QRhiSampler *sampler = rhiCtx->sampler(t.samplerDesc);
-                    m_srbBindings.addTexture(samplerBinding, QRhiShaderResourceBinding::FragmentStage, t.texture, sampler);
+                    bindings.addTexture(samplerBinding, QRhiShaderResourceBinding::FragmentStage, t.texture, sampler);
                 }
             }
         }
 
-        m_srb = rhiCtxD->srb(m_srbBindings);
+        m_srb = rhiCtxD->srb(*dcd, bindings);
     }
 
     // Graphics pipeline rebuild
@@ -647,9 +646,7 @@ void QSSGQuadTextureProvider::render(QSSGFrameData &data)
 
     cb->setGraphicsPipeline(m_graphicsPipeline.get());
 
-    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx.get());
-    auto srb = rhiCtxD->srb(m_srbBindings);
-    cb->setShaderResources(srb);
+    cb->setShaderResources(m_srb);
 
     QRhiCommandBuffer::VertexInput vb(m_vertexBuffer.get(), 0);
     cb->setVertexInput(0, 1, &vb, m_indexBuffer.get(), QRhiCommandBuffer::IndexFormat::IndexUInt16);

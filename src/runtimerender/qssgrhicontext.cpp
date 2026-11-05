@@ -24,6 +24,7 @@
 
 #include <QtGui/qquaternion.h>
 
+#include <algorithm>
 #include <memory>
 
 QT_BEGIN_NAMESPACE
@@ -1333,28 +1334,69 @@ int QSSGRhiContext::mainPassViewCount() const
     return d->m_mainViewCount;
 }
 
+static QBasicAtomicInteger<qsizetype> s_liveSrbCount = Q_BASIC_ATOMIC_INITIALIZER(0);
+
+// Releases an owned srb. It may still be referenced by commands recorded for the
+// current frame, e.g. when the bindings change while the frame is being prepared, or
+// when draw call data is released within a frame with QQuickRenderControl, where the
+// scene is synchronized between beginFrame() and endFrame(), so keep the object alive
+// until the frame is submitted.
+static void releaseSrb(QRhiShaderResourceBindings *&srb, QSSGRhiShaderResourceBindingList &bindings)
+{
+    if (srb) {
+        srb->deleteLater();
+        srb = nullptr;
+        s_liveSrbCount.fetchAndSubRelaxed(1);
+    }
+    bindings.clear();
+}
+
+// Returns the owned srb, rebuilding it if the bindings changed.
+static QRhiShaderResourceBindings *ensureSrb(QRhi *rhi,
+                                             QRhiShaderResourceBindings *&srb,
+                                             QSSGRhiShaderResourceBindingList &currentBindings,
+                                             const QSSGRhiShaderResourceBindingList &bindings)
+{
+    if (srb && bindings == currentBindings)
+        return srb;
+
+    releaseSrb(srb, currentBindings);
+    std::unique_ptr<QRhiShaderResourceBindings> newSrb(rhi->newShaderResourceBindings());
+    newSrb->setBindings(bindings.v, bindings.v + bindings.p);
+    if (!newSrb->create()) {
+        qWarning("Failed to build srb");
+        return nullptr;
+    }
+    srb = newSrb.release();
+    currentBindings = bindings;
+    s_liveSrbCount.fetchAndAddRelaxed(1);
+    return srb;
+}
+
+static void releaseDrawCallDataResources(QSSGRhiDrawCallData &dcd)
+{
+    // See releaseSrb() for why the buffer is not deleted right away either
+    if (dcd.ubuf) {
+        dcd.ubuf->deleteLater();
+        dcd.ubuf = nullptr;
+    }
+    releaseSrb(dcd.srb, dcd.bindings);
+    dcd.pipeline = nullptr;
+}
+
 void QSSGRhiContextPrivate::releaseCachedResources()
 {
-    for (QSSGRhiDrawCallData &dcd : m_drawCallData) {
-        // We don't call releaseDrawCallData() here, since we're anyways
-        // are going to delete the non-owned resources further down and
-        // there's no point in removing each of those one-by-one, as is
-        // the case with releaseDrawCallData().
-        // This speeds up the release of cached resources greatly when there
-        // are many entries in the map, also at application shutdown.
-        dcd.reset();
-    }
+    for (QSSGRhiDrawCallData &dcd : m_drawCallData)
+        releaseDrawCallDataResources(dcd);
 
     m_drawCallData.clear();
 
     qDeleteAll(m_pipelines);
     qDeleteAll(m_computePipelines);
-    qDeleteAll(m_srbCache);
     qDeleteAll(m_dummyTextures);
 
     m_pipelines.clear();
     m_computePipelines.clear();
-    m_srbCache.clear();
     m_dummyTextures.clear();
 
     for (const auto &samplerInfo : std::as_const(m_samplers))
@@ -1389,39 +1431,50 @@ void QSSGRhiContextPrivate::releaseCachedResources()
     m_autoLodLevelOfInstance = {};
 }
 
-QRhiShaderResourceBindings *QSSGRhiContextPrivate::srb(const QSSGRhiShaderResourceBindingList &bindings)
+QSSGRhiOwnedSrb::~QSSGRhiOwnedSrb()
 {
-    auto it = m_srbCache.constFind(bindings);
-    if (it != m_srbCache.constEnd())
-        return *it;
+    release();
+}
 
-    QRhiShaderResourceBindings *srb = m_rhi->newShaderResourceBindings();
-    srb->setBindings(bindings.v, bindings.v + bindings.p);
-    if (srb->create()) {
-        m_srbCache.insert(bindings, srb);
-    } else {
-        qWarning("Failed to build srb");
-        delete srb;
-        srb = nullptr;
+QRhiShaderResourceBindings *QSSGRhiOwnedSrb::srb(QRhi *rhi, const QSSGRhiShaderResourceBindingList &bindings)
+{
+    return ensureSrb(rhi, m_srb, m_bindings, bindings);
+}
+
+void QSSGRhiOwnedSrb::release()
+{
+    releaseSrb(m_srb, m_bindings);
+}
+
+QRhiShaderResourceBindings *QSSGRhiContextPrivate::srb(QSSGRhiDrawCallData &dcd,
+                                                       const QSSGRhiShaderResourceBindingList &bindings,
+                                                       bool *changed)
+{
+    const bool rebuild = !dcd.srb || bindings != dcd.bindings;
+    if (rebuild)
+        ensureSrb(m_rhi, dcd.srb, dcd.bindings, bindings);
+    if (changed)
+        *changed = rebuild;
+    return dcd.srb;
+}
+
+qsizetype QSSGRhiContextPrivate::liveSrbCount()
+{
+    return s_liveSrbCount.loadRelaxed();
+}
+
+template <typename Predicate>
+static void cleanupDrawCallDataIf(QHash<QSSGRhiDrawCallDataKey, QSSGRhiDrawCallData> &drawCallData, Predicate predicate)
+{
+    auto it = drawCallData.begin();
+    while (it != drawCallData.end()) {
+        if (predicate(it.key())) {
+            releaseDrawCallDataResources(*it);
+            it = drawCallData.erase(it);
+        } else {
+            ++it;
+        }
     }
-    return srb;
-}
-
-void QSSGRhiContextPrivate::releaseCachedSrb(QSSGRhiShaderResourceBindingList &bindings)
-{
-    auto srb = m_srbCache.take(bindings);
-    delete srb;
-}
-
-void QSSGRhiContextPrivate::releaseDrawCallData(QSSGRhiDrawCallData &dcd)
-{
-    delete dcd.ubuf;
-    dcd.ubuf = nullptr;
-    auto srb = m_srbCache.take(dcd.bindings);
-    QSSG_CHECK(srb == dcd.srb);
-    delete srb;
-    dcd.srb = nullptr;
-    dcd.pipeline = nullptr;
 }
 
 QRhiGraphicsPipeline *QSSGRhiContextPrivate::pipeline(const QSSGRhiGraphicsPipelineState &ps,
@@ -1652,34 +1705,18 @@ void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGDrawCallDataOwners &ow
     const bool hasModels = !owners.models.isEmpty();
     const bool hasResources = !owners.resources.isEmpty();
     const bool hasCids = !owners.cids.isEmpty();
-    auto it = m_drawCallData.begin();
-    while (it != m_drawCallData.end()) {
-        const QSSGRhiDrawCallDataKey &key = it.key();
-        if ((hasCids && owners.cids.contains(key.cid))
+    cleanupDrawCallDataIf(m_drawCallData, [&](const QSSGRhiDrawCallDataKey &key) {
+        return (hasCids && owners.cids.contains(key.cid))
                 || (hasModels && owners.models.contains(key.model))
-                || (hasResources && owners.resources.contains(key.resource))) {
-            releaseDrawCallData(*it);
-            it = m_drawCallData.erase(it);
-        } else {
-            ++it;
-        }
-    }
+                || (hasResources && owners.resources.contains(key.resource));
+    });
 }
 
 void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGRenderModel *model)
 {
-    // Find all QSSGRhiUniformBufferSet that reference model
-    // and delete them
+    // Release the draw call data for a model that is being destroyed.
     const void *modelNode = model;
-    auto it = m_drawCallData.begin();
-    while (it != m_drawCallData.end()) {
-        if (it.key().model == modelNode) {
-            releaseDrawCallData(*it);
-            it = m_drawCallData.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    cleanupDrawCallDataIf(m_drawCallData, [modelNode](const QSSGRhiDrawCallDataKey &key) { return key.model == modelNode; });
 }
 
 template<typename Predicate>
@@ -1717,42 +1754,20 @@ void QSSGRhiContextPrivate::releaseAutoLodData(const QSSGRenderLayer *layer)
 
 void QSSGRhiContextPrivate::cleanupDrawCallDataForResource(const void *resource)
 {
-    // Find all QSSGRhiUniformBufferSet that were keyed on resource (typically
-    // a material that is being destroyed) and delete them.
-    auto it = m_drawCallData.begin();
-    while (it != m_drawCallData.end()) {
-        if (it.key().resource == resource) {
-            releaseDrawCallData(*it);
-            it = m_drawCallData.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    cleanupDrawCallDataIf(m_drawCallData, [resource](const QSSGRhiDrawCallDataKey &key) { return key.resource == resource; });
 }
 
 void QSSGRhiContextPrivate::cleanupDrawCallDataForCid(const void *cid)
 {
-    // Find all QSSGRhiUniformBufferSet that were keyed on cid (a pass, or a
-    // pass-like owner such as a render extension or an effect system, that is
-    // being destroyed) and delete them.
-    auto it = m_drawCallData.begin();
-    while (it != m_drawCallData.end()) {
-        if (it.key().cid == cid) {
-            releaseDrawCallData(*it);
-            it = m_drawCallData.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    cleanupDrawCallDataIf(m_drawCallData, [cid](const QSSGRhiDrawCallDataKey &key) { return key.cid == cid; });
 }
 
 void QSSGRhiContextPrivate::cleanupDrawCallDataForSkyMaterial(QSSGRenderSkyMaterial *skyMaterial)
 {
-    // Not a material type-wise, but it keys its uniform buffers the
-    // same way, and the srbs for the environment cube and background
-    // passes are cached with the material's binding lists as the key.
-    releaseCachedSrb(skyMaterial->bindings);
-    releaseCachedSrb(skyMaterial->backgroundBindings);
+    // Not a material type-wise, but it keys its draw call data the same way. The srbs
+    // for the environment cube and background passes are owned by that draw call data.
+    skyMaterial->envSrb = nullptr;
+    skyMaterial->backgroundSrb = nullptr;
     cleanupDrawCallDataForResource(skyMaterial);
 }
 
@@ -1761,15 +1776,8 @@ void QSSGRhiContextPrivate::cleanupDrawCallDataForUserPass(const QSSGRenderUserP
     // Releases compute passes, which use the model field.
     // Render user passes put the model node in it, but they also don't have pass specific
     // draw call data so they don't need to be cleared here.
-    auto it = m_drawCallData.begin();
-    while (it != m_drawCallData.end()) {
-        if (it.key().model == userPass) {
-            releaseDrawCallData(*it);
-            it = m_drawCallData.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    const void *passNode = userPass;
+    cleanupDrawCallDataIf(m_drawCallData, [passNode](const QSSGRhiDrawCallDataKey &key) { return key.model == passNode; });
 }
 
 /*!

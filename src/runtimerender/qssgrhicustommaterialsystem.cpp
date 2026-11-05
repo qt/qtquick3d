@@ -647,14 +647,8 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
             RenderHelpers::addAccumulatorImageBindings(shaderPipeline.get(), bindings);
 
         // do the same srb lookup acceleration as default materials
-        QRhiShaderResourceBindings *&srb = dcd.srb;
         bool srbChanged = false;
-        if (!srb || bindings != dcd.bindings) {
-            srb = rhiCtxD->srb(bindings);
-            rhiCtxD->releaseCachedSrb(dcd.bindings);
-            dcd.bindings = bindings;
-            srbChanged = true;
-        }
+        QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings, &srbChanged);
 
         if (cubeFace == QSSGRenderTextureCubeFaceNone)
             renderable.rhiRenderData.mainPass.srb = srb;

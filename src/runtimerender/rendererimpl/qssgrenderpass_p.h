@@ -223,6 +223,8 @@ public:
     int scaleDivisor = 1; // 1=Full, 2=Half, 4=Quarter
     QSSGRhiShaderPipelinePtr pipeline;
     QRhiShaderResourceBindings *backgroundSrb = nullptr;
+    // Binds the offscreen texture, which is recreated when the view is resized
+    QSSGRhiOwnedSrb upscaleSrb;
     // Offscreen target (owned by the layer render data) used for reduced-scale rendering.
     QSSGRhiRenderableTexture *offscreenTexture = nullptr;
 };
@@ -507,6 +509,9 @@ public:
     void setMethod(QSSGRenderLayer::OITMethod m) { method = m; }
     QSSGRenderLayer::OITMethod method;
     QRhiShaderResourceBindings *compositeSrb = nullptr;
+    // Binds the accumulation and revealage textures, which are recreated when the
+    // view is resized
+    QSSGRhiOwnedSrb weightedBlendedCompositeSrb;
     QSSGRhiGraphicsPipelineState ps;
     QSSGShaderFeatures shaderFeatures;
     QSSGRhiShaderPipelinePtr compositeShaderPipeline;

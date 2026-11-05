@@ -113,6 +113,10 @@ private:
     QRhiTexture *m_prevTempAATexture = nullptr;
     QRhiTextureRenderTarget *m_temporalAARenderTarget = nullptr;
     QRhiRenderPassDescriptor *m_temporalAARenderPassDescriptor = nullptr;
+    // The srbs for the supersampling resolve and the temporal antialiasing blend
+    // bind the textures above, so they are owned here rather than cached.
+    QSSGRhiOwnedSrb m_ssaaResolveSrb;
+    QSSGRhiOwnedSrb m_temporalAASrb;
     QRhiRenderBuffer *m_depthStencilBuffer = nullptr;
     QRhiTexture *m_multiViewDepthStencilBuffer = nullptr;
     bool m_textureNeedsFlip = true;
@@ -230,6 +234,8 @@ private:
     QRectF m_viewport;
     bool m_isVisible = true;
     QRhiTexture *m_rhiTexture = nullptr;
+    // Binds m_rhiTexture, which goes away with the renderer
+    QSSGRhiOwnedSrb m_compositeSrb;
     bool renderPending = false;
 };
 

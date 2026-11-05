@@ -450,10 +450,10 @@ quint32 QSSGRenderSkyMaterial::updateUniforms(const QSSGRenderContextInterface &
     }
     dcd->ubuf->endFullDynamicBufferUpdateForCurrentFrame();
 
-    rhiCtxD->releaseCachedSrb(bindings);
-    bindings = QSSGRhiShaderResourceBindingList();
+    QSSGRhiShaderResourceBindingList bindings;
     bindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, dcd->ubuf, 0, uniformStride, true);
     appendCustomTextureBindings(iblPassPipeline.get(), bindings, rhiCtx, rub);
+    envSrb = rhiCtxD->srb(*dcd, bindings);
 
     return uniformStride;
 }
@@ -482,8 +482,7 @@ void QSSGRenderSkyMaterial::updateBackgroundUniforms(const QSSGRenderContextInte
         dcd->ubuf = rhiCtx->rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, bufferSize);
         dcd->ubuf->create();
     } else if (int(dcd->ubuf->size()) != bufferSize) {
-        // Resize in place. A new buffer would leave the srbs cached for the old one
-        // behind, as the cache only releases those when the draw call data goes away.
+        // Resize in place, keeping the bindings, and so the srb, unchanged.
         dcd->ubuf->setSize(bufferSize);
         dcd->ubuf->create();
     }
@@ -512,10 +511,10 @@ void QSSGRenderSkyMaterial::updateBackgroundUniforms(const QSSGRenderContextInte
 
     dcd->ubuf->endFullDynamicBufferUpdateForCurrentFrame();
 
-    rhiCtxD->releaseCachedSrb(backgroundBindings);
-    backgroundBindings = QSSGRhiShaderResourceBindingList();
-    backgroundBindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, dcd->ubuf);
-    appendCustomTextureBindings(backgroundPipeline.get(), backgroundBindings, rhiCtx, rub);
+    QSSGRhiShaderResourceBindingList bindings;
+    bindings.addUniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, dcd->ubuf);
+    appendCustomTextureBindings(backgroundPipeline.get(), bindings, rhiCtx, rub);
+    backgroundSrb = rhiCtxD->srb(*dcd, bindings);
 }
 
 QT_END_NAMESPACE
