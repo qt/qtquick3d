@@ -1065,7 +1065,8 @@ QSSGLightmapperPrivate::RasterResult QSSGLightmapperPrivate::rasterizeLightmap(i
         return ps;
     };
 
-    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
+    // The srbs only live for this bake step, which waits for the GPU with finish()
+    std::vector<std::unique_ptr<QRhiShaderResourceBindings>> srbs;
     QVector<QRhiGraphicsPipeline *> ps;
     // Everything is going to be rendered twice (but note depth testing), first
     // with polygon mode fill, then line.
@@ -1149,7 +1150,17 @@ QSSGLightmapperPrivate::RasterResult QSSGLightmapperPrivate::rasterizeLightmap(i
         } else {
             bindings.addTexture(3, QRhiShaderResourceBinding::FragmentStage, dummyTexture, dummySampler);
         }
-        QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+        QRhiShaderResourceBindings *srb = rhi->newShaderResourceBindings();
+        srbs.emplace_back(srb);
+        srb->setBindings(bindings.v, bindings.v + bindings.p);
+        if (!srb->create()) {
+            sendOutputInfo(QSSGLightmapper::BakingStatus::Warning, QStringLiteral("Failed to create shader resource bindings (mesh %1 submesh %2)").
+                                                                   arg(lmIdx).
+                                                                   arg(subMeshIdx));
+            qDeleteAll(ps);
+            qDeleteAll(psLine);
+            return result;
+        }
 
         QRhiGraphicsPipeline *pipeline = setupPipeline(lmUvRastShaderPipeline.get(), srb, inputLayout);
         if (!pipeline->create()) {
@@ -1746,7 +1757,6 @@ QVector3D QSSGLightmapperPrivate::sampleDirectLight(QVector3D worldPos, QVector3
 QByteArray QSSGLightmapperPrivate::dilate(const QSize &pixelSize, const QByteArray &image)
 {
     QSSGRhiContext *rhiCtx = rhiCtxInterface->rhiContext().get();
-    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
     QRhi *rhi = rhiCtx->rhi();
     QRhiCommandBuffer *cb = rhiCtx->commandBuffer();
 
@@ -1790,7 +1800,14 @@ QByteArray QSSGLightmapperPrivate::dilate(const QSize &pixelSize, const QByteArr
     QSSGRhiGraphicsPipelineState dilatePs;
     dilatePs.viewport = viewport;
     QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(dilatePs, lmDilatePipeline.get());
-    renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &dilatePs, rhiCtxD->srb(bindings), rtDilate.get(), QSSGRhiQuadRenderer::UvCoords);
+    // Waited for with finish() below, so the srb can go when this function returns
+    std::unique_ptr<QRhiShaderResourceBindings> dilateSrb(rhi->newShaderResourceBindings());
+    dilateSrb->setBindings(bindings.v, bindings.v + bindings.p);
+    if (!dilateSrb->create()) {
+        sendOutputInfo(QSSGLightmapper::BakingStatus::Warning, QStringLiteral("Failed to create shader resource bindings for dilation"));
+        return {};
+    }
+    renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &dilatePs, dilateSrb.get(), rtDilate.get(), QSSGRhiQuadRenderer::UvCoords);
     resUpd = rhi->nextResourceUpdateBatch();
     QRhiReadbackResult dilateReadResult;
     resUpd->readBackTexture({ dilatedLightmapTex.get() }, &dilateReadResult);

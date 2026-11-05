@@ -683,7 +683,7 @@ void QSSGRhiEffectSystem::renderCmd(const QSSGRenderEffect *inEffect, QSSGRhiEff
     // queued their contents into it.
     renderer->rhiQuadRenderer()->prepareQuad(rhiContext.get(), rub);
 
-    QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+    QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings);
 
     QSSGRhiGraphicsPipelineState ps;
     ps.viewport = QRhiViewport(0, 0, float(outputSize.width()), float(outputSize.height()));

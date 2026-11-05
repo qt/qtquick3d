@@ -861,23 +861,6 @@ void RenderHelpers::addAccumulatorImageBindings(QSSGRhiShaderPipeline *shaderPip
 #endif
 }
 
-// Returns the srb for the bindings and records it in the draw call data, releasing the
-// previously recorded srb if the bindings changed. The bindings refer to the draw call
-// data's uniform buffer, so the srb must be owned by the draw call data; otherwise
-// releaseDrawCallData() cannot purge it and the cache keeps an srb referencing a
-// deleted buffer.
-static QRhiShaderResourceBindings *drawCallDataSrb(QSSGRhiContextPrivate *rhiCtxD,
-                                                   QSSGRhiDrawCallData &dcd,
-                                                   const QSSGRhiShaderResourceBindingList &bindings)
-{
-    if (!dcd.srb || bindings != dcd.bindings) {
-        dcd.srb = rhiCtxD->srb(bindings);
-        rhiCtxD->releaseCachedSrb(dcd.bindings);
-        dcd.bindings = bindings;
-    }
-    return dcd.srb;
-}
-
 static void rhiPrepareResourcesForShadowMap(QSSGRhiContext *rhiCtx,
                                             const QSSGLayerRenderData &inData,
                                             QSSGPassKey passKey,
@@ -1057,7 +1040,7 @@ static void rhiPrepareResourcesForShadowMap(QSSGRhiContext *rhiCtx,
             }
 
             shaderPipeline->applyAndClearStorageBindings(RENDERER_VISIBILITY_ALL, bindings);
-            QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
 
             subsetRenderable.rhiRenderData.shadowPass.pipeline = rhiCtxD->pipeline(*ps, pEntry->m_rhiRenderPassDesc[cascadeIndex], srb);
             subsetRenderable.rhiRenderData.shadowPass.srb[cubeFaceIdx] = srb;
@@ -1433,14 +1416,8 @@ void rhiPrepareRenderableImp(QSSGRhiContext *rhiCtx,
             // significant gains with lots of models in the scene (because the
             // srb hash table becomes large then, so avoiding the lookup as
             // much as possible is helpful)
-            QRhiShaderResourceBindings *&srb = dcd.srb;
             bool srbChanged = false;
-            if (!srb || bindings != dcd.bindings) {
-                srb = rhiCtxD->srb(bindings);
-                rhiCtxD->releaseCachedSrb(dcd.bindings);
-                dcd.bindings = bindings;
-                srbChanged = true;
-            }
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings, &srbChanged);
 
             if (cubeFace != QSSGRenderTextureCubeFaceNone)
                 subsetRenderable.rhiRenderData.reflectionPass.srb[cubeFaceIdx] = srb;
@@ -2312,7 +2289,7 @@ void RenderHelpers::rhiRenderAoTexture(QSSGRhiContext *rhiCtx,
     // binding 1 is either a sampler2D or sampler2DArray, matching
     // rhiDepthTexture.texture, no special casing needed here
     bindings.addTexture(1, QRhiShaderResourceBinding::FragmentStage, rhiDepthTexture.texture, sampler);
-    QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+    QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings);
 
     renderer.rhiQuadRenderer()->prepareQuad(rhiCtx, nullptr);
     renderer.rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &ps, srb, rhiAoTexture.rt, {});
@@ -2463,7 +2440,7 @@ void RenderHelpers::rhiPrepareGrid(QSSGRhiContext *rhiCtx, QSSGPassKey passKey, 
 
     bindings.addUniformBuffer(uniformBinding, RENDERER_VISIBILITY_ALL, dcd.ubuf);
 
-    layer.gridSrb = rhiCtxD->srb(bindings);
+    layer.gridSrb = rhiCtxD->srb(dcd, bindings);
     renderer.rhiQuadRenderer()->prepareQuad(rhiCtx, nullptr);
 
     cb->debugMarkEnd();
@@ -2545,8 +2522,7 @@ static void rhiPrepareSkyBox_helper(const QSSGRenderContextInterface &context,
         dcd.ubuf = rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, int(ubufSize));
         dcd.ubuf->create();
     } else if (dcd.ubuf->size() != ubufSize) {
-        // Resize in place. A new buffer would leave the srbs cached for the old one
-        // behind, as the cache only releases those when the draw call data goes away.
+        // Resize in place, keeping the bindings, and so the srb, unchanged.
         dcd.ubuf->setSize(ubufSize);
         dcd.ubuf->create();
     }
@@ -2599,9 +2575,9 @@ static void rhiPrepareSkyBox_helper(const QSSGRenderContextInterface &context,
 
     if (cubeFace != QSSGRenderTextureCubeFaceNone) {
         const auto cubeFaceIdx = QSSGBaseTypeHelpers::indexOfCubeFace(cubeFace);
-        entry->m_skyBoxSrbs[cubeFaceIdx] = rhiCtxD->srb(bindings);
+        entry->m_skyBoxSrbs[cubeFaceIdx] = rhiCtxD->srb(dcd, bindings);
     } else {
-        layer.skyBoxSrb = rhiCtxD->srb(bindings);
+        layer.skyBoxSrb = rhiCtxD->srb(dcd, bindings);
     }
 
     if (cubeMapMode)
@@ -2785,7 +2761,7 @@ bool RenderHelpers::rhiPrepareDepthPass(QSSGRhiContext *rhiCtx,
             }
             shaderPipeline->applyAndClearStorageBindings(RENDERER_VISIBILITY_ALL, bindings);
 
-            QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
 
             subsetRenderable.rhiRenderData.depthPrePass.pipeline = rhiCtxD->pipeline(*ps,
                                                                                      rpDesc,
@@ -3094,7 +3070,7 @@ bool RenderHelpers::rhiPrepareNormalPass(QSSGRhiContext *rhiCtx,
             }
 
             shaderPipeline->applyAndClearStorageBindings(RENDERER_VISIBILITY_ALL, bindings);
-            QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
 
             subsetRenderable.rhiRenderData.normalPass.pipeline = rhiCtxD->pipeline(ps,
                                                                                    rpDesc,
@@ -3428,7 +3404,7 @@ qsizetype RenderHelpers::rhiPrepareOverrideMaterialUserPass(QSSGRhiContext *rhiC
         }
         shaderPipeline->applyAndClearStorageBindings(QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage, bindings);
 
-        QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+        QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
 
         QSSG_ASSERT(srb, continue);
         auto &rhiPassData = subsetRenderable.rhiRenderData.userPassData[index];
@@ -3766,7 +3742,7 @@ qsizetype RenderHelpers::rhiPrepareOriginalMaterialUserPass(QSSGRhiContext *rhiC
                 shaderPipeline->applyAndClearStorageBindings(QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage, bindings);
             }
 
-            QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
 
             QSSG_ASSERT(srb, continue);
 
@@ -4164,7 +4140,7 @@ qsizetype RenderHelpers::rhiPrepareAugmentedUserPass(QSSGRhiContext *rhiCtx,
                 shaderPipeline->applyAndClearStorageBindings(QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage, bindings);
             }
 
-            QRhiShaderResourceBindings *srb = drawCallDataSrb(rhiCtxD, *dcd, bindings);
+            QRhiShaderResourceBindings *srb = rhiCtxD->srb(*dcd, bindings);
             QSSG_ASSERT(srb, return -1);
             auto &rhiPassData = subsetRenderable.rhiRenderData.userPassData[index];
             rhiPassData.pipeline = rhiCtxD->pipeline(ps, rpDesc, srb);
@@ -4411,14 +4387,8 @@ void RenderHelpers::rhiPrepareMotionVectorRenderable(QSSGRhiContext *rhiCtx,
     QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
     QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(*ps, shaderPipeline.get());
 
-    QRhiShaderResourceBindings *&srb = dcd.srb;
     bool srbChanged = false;
-    if (!srb || bindings != dcd.bindings) {
-        srb = rhiCtxD->srb(bindings);
-        rhiCtxD->releaseCachedSrb(dcd.bindings);
-        dcd.bindings = bindings;
-        srbChanged = true;
-    }
+    QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings, &srbChanged);
 
     subsetRenderable.rhiRenderData.motionVectorPass.srb = srb;
 

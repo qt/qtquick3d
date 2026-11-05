@@ -574,15 +574,8 @@ void QSSGParticleRenderer::rhiPrepareRenderable(QSSGRhiShaderPipeline &shaderPip
 
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
 
-    // TODO: This is identical to other renderables. Make into a function?
-    QRhiShaderResourceBindings *&srb = dcd.srb;
     bool srbChanged = false;
-    if (!srb || bindings != dcd.bindings) {
-        srb = rhiCtxD->srb(bindings);
-        rhiCtxD->releaseCachedSrb(dcd.bindings);
-        dcd.bindings = bindings;
-        srbChanged = true;
-    }
+    QRhiShaderResourceBindings *srb = rhiCtxD->srb(dcd, bindings, &srbChanged);
 
     if (cubeFace == QSSGRenderTextureCubeFaceNone)
         renderable.rhiRenderData.mainPass.srb = srb;

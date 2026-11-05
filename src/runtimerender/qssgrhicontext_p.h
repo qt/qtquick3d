@@ -723,6 +723,27 @@ inline size_t qHash(const QSSGRhiShaderResourceBindingList &bl, size_t seed) Q_D
     return bl.h ^ seed;
 }
 
+// An srb owned by its user. There is no shared srb cache: every srb has exactly one
+// owner, either a draw call data (see QSSGRhiContextPrivate::srb()) or an instance of
+// this class, held by whoever records the draws, e.g. a pass. The srb is rebuilt when
+// the bindings change, and the previous one is released with deleteLater(), so that it
+// stays valid for commands already recorded in the current frame.
+class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRhiOwnedSrb
+{
+    Q_DISABLE_COPY_MOVE(QSSGRhiOwnedSrb)
+public:
+    QSSGRhiOwnedSrb() = default;
+    ~QSSGRhiOwnedSrb();
+
+    // Returns the srb for the bindings, or nullptr if it could not be created.
+    QRhiShaderResourceBindings *srb(QRhi *rhi, const QSSGRhiShaderResourceBindingList &bindings);
+    void release();
+
+private:
+    QRhiShaderResourceBindings *m_srb = nullptr;
+    QSSGRhiShaderResourceBindingList m_bindings;
+};
+
 // The owners whose draw call data is released in one go by
 // QSSGRhiContextPrivate::cleanupDrawCallData(). Batching the owners that go away
 // together, e.g. all the resources destroyed in a frame or all the passes of a
@@ -739,20 +760,13 @@ struct QSSGDrawCallDataOwners
 struct QSSGRhiDrawCallData
 {
     QRhiBuffer *ubuf = nullptr; // owned
-    QRhiShaderResourceBindings *srb = nullptr; // not owned
+    // Owned, managed by QSSGRhiContextPrivate::srb(); bindings is what it was built from
+    QRhiShaderResourceBindings *srb = nullptr;
     QSSGRhiShaderResourceBindingList bindings;
     QRhiGraphicsPipeline *pipeline = nullptr; // not owned
     size_t renderTargetDescriptionHash = 0;
     QVector<quint32> renderTargetDescription;
     QSSGRhiGraphicsPipelineState ps;
-
-    void reset()
-    {
-        delete ubuf;
-        ubuf = nullptr;
-        srb = nullptr;
-        pipeline = nullptr;
-    }
 };
 
 // A managed rhi texture is a wrapper around a QRhiTexture that is owned by the QSSG RHI context
@@ -1246,8 +1260,20 @@ public:
     void relocateManagedTexture(QSSGManagedRhiTexture *from, QSSGManagedRhiTexture *to);
     void invalidateManagedTextures();
 
-    QRhiShaderResourceBindings *srb(const QSSGRhiShaderResourceBindingList &bindings);
-    void releaseCachedSrb(QSSGRhiShaderResourceBindingList &bindings);
+    // Shader resource bindings
+    //
+    // Returns the srb for the bindings, owned by the draw call data. The srb is rebuilt
+    // when the bindings change and released together with the draw call data (see
+    // cleanupDrawCallData*()). The changed boolean, if given, is set when the srb was (re)built.
+    // The returned pointer may be stored elsewhere for the current frame, but must be
+    // fetched again in the next one. For an srb that has no draw call data to live in,
+    // use QSSGRhiOwnedSrb.
+    QRhiShaderResourceBindings *srb(QSSGRhiDrawCallData &dcd,
+                                    const QSSGRhiShaderResourceBindingList &bindings,
+                                    bool *changed = nullptr);
+    // The number of srbs currently owned by draw call data or QSSGRhiOwnedSrb
+    // instances, across all contexts. Meant for diagnostics and tests.
+    static qsizetype liveSrbCount();
 
     QRhiGraphicsPipeline *pipeline(const QSSGRhiGraphicsPipelineState &ps,
                                    QRhiRenderPassDescriptor *rpDesc,
@@ -1263,8 +1289,8 @@ public:
     QRhiComputePipeline *computePipeline(const QSSGComputePipelineStateKey &key,
                                          QRhiShaderResourceBindings *srb);
 
+    // The cleanup functions release the matching draw call data, including their srbs.
     QSSGRhiDrawCallData &drawCallData(const QSSGRhiDrawCallDataKey &key);
-    void releaseDrawCallData(QSSGRhiDrawCallData &dcd);
     void cleanupDrawCallData(const QSSGDrawCallDataOwners &owners);
     void cleanupDrawCallData(const QSSGRenderModel *model);
     // The data of the automatic per-instance LOD that layer did not use in the frame, as the
@@ -1304,7 +1330,6 @@ public:
     QVector<QPair<QSSGRhiSamplerDescription, QRhiSampler*>> m_samplers;
 
     QHash<QSSGRhiDrawCallDataKey, QSSGRhiDrawCallData> m_drawCallData;
-    QHash<QSSGRhiShaderResourceBindingList, QRhiShaderResourceBindings *> m_srbCache;
     QHash<QSSGGraphicsPipelineStateKey, QRhiGraphicsPipeline *> m_pipelines;
     QHash<QSSGComputePipelineStateKey, QRhiComputePipeline *> m_computePipelines;
     QHash<QSSGRhiDummyTextureKey, QRhiTexture *> m_dummyTextures;

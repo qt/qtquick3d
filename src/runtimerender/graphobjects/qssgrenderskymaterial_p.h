@@ -78,8 +78,10 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderSkyMaterial : public QSSGRenderGr
     bool isFragmentShaderDirty = true;
     bool isBackgroundShaderDirty = true;
 
-    QSSGRhiShaderResourceBindingList bindings;
-    QSSGRhiShaderResourceBindingList backgroundBindings;
+    // Owned by the draw call data of the respective pass, valid for the current frame
+    // after updateUniforms() and updateBackgroundUniforms() respectively.
+    QRhiShaderResourceBindings *envSrb = nullptr;
+    QRhiShaderResourceBindings *backgroundSrb = nullptr;
 
 private:
     QSSGRhiShaderPipelinePtr buildPipeline(const QSSGRenderContextInterface &sgContext,

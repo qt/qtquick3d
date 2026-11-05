@@ -798,11 +798,7 @@ void prepareComputePass(QSSGRenderer &renderer, QSSGLayerRenderData &data, QSSGR
                 bindings.addTexture(normalTextureBinding, QRhiShaderResourceBinding::ComputeStage, texture, sampler);
             }
         }
-        if (!dcd.srb || bindings != dcd.bindings) {
-            dcd.srb = rhiCtxD->srb(bindings);
-            rhiCtxD->releaseCachedSrb(dcd.bindings);
-            dcd.bindings = bindings;
-        }
+        rhiCtxD->srb(dcd, bindings);
     }
 
     userData.m_computeBindings = dcd.srb;

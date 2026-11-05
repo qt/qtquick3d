@@ -87,7 +87,7 @@ void tst_MaterialSwap::runSwapTest(const QString &qmlFile)
         swapAndRenderFrame(i % 2 != 0);
 
     const qsizetype baselineDrawCallData = rhiCtxD->m_drawCallData.size();
-    const qsizetype baselineSrbCache = rhiCtxD->m_srbCache.size();
+    const qsizetype baselineSrbs = QSSGRhiContextPrivate::liveSrbCount();
     QVERIFY(baselineDrawCallData > 0);
 
     constexpr int SwapCount = 20;
@@ -100,13 +100,13 @@ void tst_MaterialSwap::runSwapTest(const QString &qmlFile)
     // which the deferred cleanup of the previous material runs.
     constexpr qsizetype Slack = 4;
     const qsizetype finalDrawCallData = rhiCtxD->m_drawCallData.size();
-    const qsizetype finalSrbCache = rhiCtxD->m_srbCache.size();
+    const qsizetype finalSrbs = QSSGRhiContextPrivate::liveSrbCount();
     QVERIFY2(finalDrawCallData <= baselineDrawCallData + Slack,
              qPrintable(QString::fromLatin1("m_drawCallData grew from %1 to %2 entries over %3 material swaps")
                                 .arg(baselineDrawCallData).arg(finalDrawCallData).arg(SwapCount)));
-    QVERIFY2(finalSrbCache <= baselineSrbCache + Slack,
-             qPrintable(QString::fromLatin1("m_srbCache grew from %1 to %2 entries over %3 material swaps")
-                                .arg(baselineSrbCache).arg(finalSrbCache).arg(SwapCount)));
+    QVERIFY2(finalSrbs <= baselineSrbs + Slack,
+             qPrintable(QString::fromLatin1("live srb count grew from %1 to %2 over %3 material swaps")
+                                .arg(baselineSrbs).arg(finalSrbs).arg(SwapCount)));
 }
 
 QTEST_MAIN(tst_MaterialSwap)

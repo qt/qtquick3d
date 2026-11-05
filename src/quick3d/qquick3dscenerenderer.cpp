@@ -291,6 +291,9 @@ void QQuick3DSceneRenderer::releaseAaDependentRhiResources()
 
     delete m_prevTempAATexture;
     m_prevTempAATexture = nullptr;
+
+    m_ssaaResolveSrb.release();
+    m_temporalAASrb.release();
 }
 
 // Blend factors are in the form of (frame blend factor, accumulator blend factor)
@@ -480,10 +483,17 @@ QRhiTexture *QQuick3DSceneRenderer::renderToRhiTexture(QQuickWindow *qw)
                         QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, m_sgContext->shaderCache()->getBuiltInRhiShaders().getRhiProgressiveAAShader().get());
                     }
 
-                    QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+                    QRhiShaderResourceBindings *srb = m_temporalAASrb.srb(rhi, bindings);
+                    // Also submits the uniform buffer update, so not skipped without an srb
                     renderer->rhiQuadRenderer()->prepareQuad(rhiCtx, rub);
-                    renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &ps, srb, m_temporalAARenderTarget, QSSGRhiQuadRenderer::UvCoords);
-                    blendResult = m_temporalAATexture;
+                    if (QSSG_GUARD(srb)) {
+                        renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &ps, srb, m_temporalAARenderTarget, QSSGRhiQuadRenderer::UvCoords);
+                        blendResult = m_temporalAATexture;
+                    } else {
+                        // Skip only the blend and let the frame finish; as for the
+                        // first frame, the unblended result is used instead.
+                        blendResult = currentTexture;
+                    }
                 } else {
                     blendResult = m_prevTempAATexture;
                 }
@@ -548,14 +558,18 @@ QRhiTexture *QQuick3DSceneRenderer::renderToRhiTexture(QQuickWindow *qw)
                                                      QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::Repeat });
             QSSGRhiShaderResourceBindingList bindings;
             bindings.addTexture(0, QRhiShaderResourceBinding::FragmentStage, currentTexture, sampler);
-            QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+            QRhiShaderResourceBindings *srb = m_ssaaResolveSrb.srb(rhiCtx->rhi(), bindings);
 
-            QSSGRhiGraphicsPipelineState ps;
-            ps.viewport = QRhiViewport(0, 0, float(m_surfaceSize.width()), float(m_surfaceSize.height()));
-            ps.viewCount = m_layer->viewCount;
-            QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, shaderPipeline.get());
+            // Without an srb only the resolve is skipped, so that the frame still
+            // finishes; m_texture is then not updated for this frame.
+            if (QSSG_GUARD(srb)) {
+                QSSGRhiGraphicsPipelineState ps;
+                ps.viewport = QRhiViewport(0, 0, float(m_surfaceSize.width()), float(m_surfaceSize.height()));
+                ps.viewCount = m_layer->viewCount;
+                QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, shaderPipeline.get());
 
-            renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &ps, srb, m_ssaaTextureToTextureRenderTarget, QSSGRhiQuadRenderer::UvCoords);
+                renderer->rhiQuadRenderer()->recordRenderQuadPass(rhiCtx, &ps, srb, m_ssaaTextureToTextureRenderTarget, QSSGRhiQuadRenderer::UvCoords);
+            }
             cb->debugMarkEnd();
             Q_QUICK3D_PROFILE_END_WITH_STRING(QQuick3DProfiler::Quick3DRenderPass, 0, QByteArrayLiteral("ssaa_downsample"));
 
@@ -2023,15 +2037,17 @@ void QQuick3DSGDirectRenderer::render()
                                                          QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge });
                 QSSGRhiShaderResourceBindingList bindings;
                 bindings.addTexture(0, QRhiShaderResourceBinding::FragmentStage, m_rhiTexture, sampler);
-                QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiContext.get());
-                QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
+                QRhiShaderResourceBindings *srb = m_compositeSrb.srb(rhiContext->rhi(), bindings);
 
-                QSSGRhiGraphicsPipelineState ps;
-                ps.viewport = QRhiViewport(float(vp.x()), float(vp.y()), float(vp.width()), float(vp.height()));
-                ps.samples = rhiCtx->mainPassSampleCount();
-                ps.viewCount = m_renderer->m_layer->viewCount;
-                QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, shaderPipeline.get());
-                renderer->rhiQuadRenderer()->recordRenderQuad(rhiCtx, &ps, srb, rhiCtx->mainRenderPassDescriptor(), QSSGRhiQuadRenderer::UvCoords | QSSGRhiQuadRenderer::PremulBlend);
+                // Without an srb only the quad is skipped
+                if (QSSG_GUARD(srb)) {
+                    QSSGRhiGraphicsPipelineState ps;
+                    ps.viewport = QRhiViewport(float(vp.x()), float(vp.y()), float(vp.width()), float(vp.height()));
+                    ps.samples = rhiCtx->mainPassSampleCount();
+                    ps.viewCount = m_renderer->m_layer->viewCount;
+                    QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(ps, shaderPipeline.get());
+                    renderer->rhiQuadRenderer()->recordRenderQuad(rhiCtx, &ps, srb, rhiCtx->mainRenderPassDescriptor(), QSSGRhiQuadRenderer::UvCoords | QSSGRhiQuadRenderer::PremulBlend);
+                }
                 cb->debugMarkEnd();
             }
         }
