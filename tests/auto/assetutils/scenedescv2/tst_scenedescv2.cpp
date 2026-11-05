@@ -24,6 +24,7 @@
 #include <QtQuick/qquickview.h>
 #include <QtQuick/qsgrendererinterface.h>
 #include <QtQuick3D/private/qquick3dmaterial_p.h>
+#include <QtQuick3D/private/qquick3dmodel_p.h>
 #include <QtQuick3D/private/qquick3dnode_p.h>
 #include <QtQuick3D/private/qquick3ditem2d_p.h>
 #include <QtQuick3D/private/qquick3dtexture_p.h>
@@ -79,6 +80,33 @@ public:
     }
 };
 
+// Holds a component, as a ModelParticle3D holds its delegate, and makes one
+// instance from every component it is given.
+class TemplateProbe : public QQuick3DObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QQmlComponent *delegate READ delegate WRITE setDelegate NOTIFY delegateChanged)
+public:
+    QQmlComponent *delegate() const { return m_delegate; }
+    void setDelegate(QQmlComponent *delegate)
+    {
+        if (m_delegate == delegate)
+            return;
+        m_delegate = delegate;
+        ++changes;
+        delete instance;
+        instance = delegate ? delegate->create(delegate->creationContext()) : nullptr;
+        emit delegateChanged();
+    }
+    int changes = 0;
+    QPointer<QObject> instance;
+Q_SIGNALS:
+    void delegateChanged();
+
+private:
+    QPointer<QQmlComponent> m_delegate;
+};
+
 // A gadget a document can nest in itself, member by member.
 struct DepthGadget
 {
@@ -86,6 +114,27 @@ struct DepthGadget
     Q_PROPERTY(int value MEMBER value)
 public:
     int value = 0;
+};
+
+// Holds a plain list of nodes, as a ParticleSceneShape3D its excludedNodes.
+class NodeListProbe : public QQuick3DNode
+{
+    Q_OBJECT
+    Q_PROPERTY(QList<QQuick3DNode *> nodes READ nodes WRITE setNodes NOTIFY nodesChanged)
+public:
+    QList<QQuick3DNode *> nodes() const { return m_nodes; }
+    void setNodes(const QList<QQuick3DNode *> &nodes)
+    {
+        if (m_nodes == nodes)
+            return;
+        m_nodes = nodes;
+        emit nodesChanged();
+    }
+Q_SIGNALS:
+    void nodesChanged();
+
+private:
+    QList<QQuick3DNode *> m_nodes;
 };
 
 // A node an object makes for its own use; never registered with QML.
@@ -197,6 +246,12 @@ private slots:
     void timelineSyncPolicy();
     void removeTargetReleasesLiveReference();
     void ownedObjectsLive();
+    void templates();
+    void templatesLive();
+    void templateHolders();
+    void templateInstanceReferences();
+    void objectSequences();
+    void inlineObjects();
     void proceduralMeshLists();
     void timelineAnimationRuns();
     void reloadImportRepushesReferences();
@@ -236,6 +291,9 @@ void tst_SceneDescV2::initTestCase()
     // The reload tests rewrite a document within the same second; the disk
     // cache keys on the file's timestamp and would serve the old version.
     qputenv("QML_DISABLE_DISK_CACHE", "1");
+    // It makes its instances through QQmlComponent::create(), as the particle
+    // delegates do.
+    Object::registerTemplateProperty("TemplateProbe", "delegate");
     // Force registration of the QtQuick3D QML types so Factory can resolve
     // element names to QMetaObjects. If the plugins are unavailable, the
     // type-resolution test is skipped while the (de)serialization tests still
@@ -4266,6 +4324,349 @@ void tst_SceneDescV2::ownedObjectsLive()
     timeline->addOwned("keyframeGroups", std::move(taken));
     QCOMPARE(QQmlListReference(liveTimeline, "keyframeGroups").count(), 2);
     QVERIFY(fuzzyVec(liveCube->property("scale").value<QVector3D>(), QVector3D(2.2f, 2.2f, 2.2f)));
+}
+
+// A template: the model a holder's component property makes, as in
+// "delegate: Component { Model { materials: [mat] } }".
+static std::unique_ptr<Component> makeTemplateScene()
+{
+    auto scene = std::make_unique<Component>();
+    auto root = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    root->setId("root");
+    scene->addRoot(std::move(root));
+    auto mat = std::make_unique<Resource>(QByteArrayLiteral("PrincipledMaterial"));
+    mat->setId("mat");
+    mat->setProperty("baseColor", QColor(Qt::red));
+    scene->addResource(std::move(mat));
+    auto holder = std::make_unique<Resource>(QByteArrayLiteral("TemplateProbe"));
+    holder->setModule("SceneDescV2Test");
+    holder->setId("holder");
+    Resource *raw = scene->addResource(std::move(holder));
+    auto model = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    model->setId("tmplModel");
+    model->setProperty("source", QUrl(QStringLiteral("#Cube")), Property::IsUrl);
+    model->setProperty("materials", QVariant::fromValue(QByteArrayList{ "mat" }), Property::IsObjectRefList);
+    raw->setTemplate("delegate", std::move(model));
+    scene->rebuildIndex();
+    return scene;
+}
+
+void tst_SceneDescV2::templates()
+{
+    std::unique_ptr<Component> scene = makeTemplateScene();
+    Object *holder = scene->objectById("holder");
+    QVERIFY(holder);
+    QCOMPARE(holder->templateNames(), QByteArrayList{ "delegate" });
+
+    // Its nodes are in the document, and know where they are held.
+    Object *model = scene->objectById("tmplModel");
+    QVERIFY(model);
+    QCOMPARE(holder->templateRoot("delegate"), model);
+    QByteArray property;
+    QCOMPARE(model->templateHolder(&property), holder);
+    QCOMPARE(property, QByteArray("delegate"));
+    QVERIFY(!holder->templateHolder());
+    QVERIFY(collectIds(holder).contains("tmplModel"));
+
+    // Taken out of a document that is not live, its nodes leave the index,
+    // and come back with it.
+    std::unique_ptr<Node> takenRoot = holder->takeTemplate("delegate");
+    QCOMPARE(takenRoot.get(), model);
+    QCOMPARE(scene->objectById("tmplModel"), nullptr);
+    QCOMPARE(holder->setTemplate("delegate", std::move(takenRoot)), model);
+    QCOMPARE(scene->objectById("tmplModel"), model);
+
+    // Saved and read back, and copied.
+    std::unique_ptr<Component> read = Component::fromCbor(scene->toCbor());
+    QVERIFY(read);
+    Object *readHolder = read->objectById("holder");
+    QVERIFY(readHolder && readHolder->templateRoot("delegate"));
+    QCOMPARE(read->objectById("tmplModel"), readHolder->templateRoot("delegate"));
+    QCOMPARE(readHolder->templateRoot("delegate")->property("materials")->value().value<QByteArrayList>(),
+             QByteArrayList{ "mat" });
+    std::unique_ptr<Object> copy = holder->cloneObject();
+    QVERIFY(copy->templateRoot("delegate"));
+    QCOMPARE(copy->templateRoot("delegate")->templateHolder(), copy.get());
+
+    // Exported as an inline component, its references in scope.
+    const QString qml = toQml(*scene);
+    QVERIFY2(qml.contains(QLatin1String("delegate: Component {")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1String("materials: [mat]")), qPrintable(qml));
+    QVERIFY2(qml.indexOf(QLatin1String("Model {")) > qml.indexOf(QLatin1String("delegate: Component {")), qPrintable(qml));
+
+    // A holder that is itself owned (a shape an emitter declares) has its
+    // template indexed and exported too.
+    auto shape = std::make_unique<Object>(QByteArrayLiteral("TemplateProbe"));
+    shape->setModule("SceneDescV2Test");
+    shape->setId("ownedHolder");
+    auto inner = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    inner->setId("innerModel");
+    inner->setProperty("source", QUrl(QStringLiteral("#Sphere")), Property::IsUrl);
+    shape->setTemplate("delegate", std::move(inner));
+    scene->objectById("mat")->addOwned("probes", std::move(shape));
+    scene->rebuildIndex();
+    QVERIFY(scene->objectById("innerModel"));
+    QCOMPARE(scene->objectById("innerModel")->templateHolder(), scene->objectById("ownedHolder"));
+    QVERIFY2(toQml(*scene).contains(QLatin1String("\"#Sphere\"")), qPrintable(toQml(*scene)));
+
+    // So is one on a node inside a template.
+    auto nested = std::make_unique<Object>(QByteArrayLiteral("TemplateProbe"));
+    nested->setModule("SceneDescV2Test");
+    nested->setId("nestedHolder");
+    auto nestedInner = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    nestedInner->setId("nestedModel");
+    nested->setTemplate("delegate", std::move(nestedInner));
+    holder->templateRoot("delegate")->addOwned("probes", std::move(nested));
+    scene->rebuildIndex();
+    QVERIFY(scene->objectById("nestedHolder"));
+    QVERIFY(scene->objectById("nestedModel"));
+    QCOMPARE(scene->objectById("nestedModel")->templateHolder(), scene->objectById("nestedHolder"));
+
+    // Taken out, it goes from the holder.
+    std::unique_ptr<Node> taken = holder->takeTemplate("delegate");
+    QVERIFY(taken);
+    QVERIFY(!taken->templateHolder());
+    QVERIFY(holder->templateNames().isEmpty());
+}
+
+void tst_SceneDescV2::templatesLive()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+    qmlRegisterType<TemplateProbe>("SceneDescV2Test", 1, 0, "TemplateProbe");
+
+    QQmlEngine engine;
+    QScopedPointer<QObject> parentHolder(makeEngineSceneParent(&engine));
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(parentHolder.data());
+    QVERIFY(sceneParent);
+
+    std::unique_ptr<Component> scene = makeTemplateScene();
+    QVERIFY(scene->createLiveTree(sceneParent));
+    Object *holder = scene->objectById("holder");
+    auto *probe = qobject_cast<TemplateProbe *>(holder->liveObject());
+    QVERIFY(probe);
+
+    // The component makes models from the description, materials resolved.
+    QVERIFY(probe->delegate());
+    auto *instance = qobject_cast<QQuick3DModel *>(probe->instance.data());
+    QVERIFY(instance);
+    QCOMPARE(instance->source(), QUrl(QStringLiteral("#Cube")));
+    QQmlListReference materials(instance, "materials");
+    QCOMPARE(materials.count(), 1);
+    QCOMPARE(materials.at(0), scene->objectById("mat")->liveObject());
+    // ...and the instance is the holder's to keep, not the document's.
+    QVERIFY(!scene->objectByLive(instance));
+    QVERIFY(!holder->property("delegate"));
+
+    // The prototype can be edited like any node, outside the scene.
+    Object *model = scene->objectById("tmplModel");
+    auto *prototype = qobject_cast<QQuick3DModel *>(model->liveObject());
+    QVERIFY(prototype);
+    QVERIFY(!prototype->parentItem());
+    QCOMPARE(prototype->parent(), probe);
+
+    // A change to the description reaches the holder as a new component.
+    const int before = probe->changes;
+    model->setProperty("scale", QVariant::fromValue(QVector3D(2, 2, 2)));
+    QCOMPARE(probe->changes, before + 1);
+    instance = qobject_cast<QQuick3DModel *>(probe->instance.data());
+    QVERIFY(instance);
+    QCOMPARE(instance->scale(), QVector3D(2, 2, 2));
+
+    // So does an edit of the prototype, which is mirrored as usual.
+    prototype->setScale(QVector3D(3, 3, 3));
+    QCOMPARE(model->property("scale")->value().value<QVector3D>(), QVector3D(3, 3, 3));
+    QCOMPARE(probe->changes, before + 2);
+    QCOMPARE(qobject_cast<QQuick3DModel *>(probe->instance.data())->scale(), QVector3D(3, 3, 3));
+
+    // Taking the template out leaves the holder without a component.
+    std::unique_ptr<Node> taken = holder->takeTemplate("delegate");
+    QVERIFY(!probe->delegate());
+    QVERIFY(!taken->liveObject());
+
+    // Taken out, its ids lead nowhere; the caller may drop it.
+    QCOMPARE(scene->objectById("tmplModel"), nullptr);
+
+    // And a template set on a live holder is made at once.
+    holder->setTemplate("delegate", std::move(taken));
+    QVERIFY(probe->delegate());
+    QVERIFY(qobject_cast<QQuick3DModel *>(probe->instance.data()));
+    QCOMPARE(scene->objectById("tmplModel"), holder->templateRoot("delegate"));
+
+    // Replaced by a tree with other ids, the old ids go with the old tree.
+    auto other = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    other->setId("otherModel");
+    holder->setTemplate("delegate", std::move(other));
+    QCOMPARE(scene->objectById("tmplModel"), nullptr);
+    QCOMPARE(scene->objectById("otherModel"), holder->templateRoot("delegate"));
+    holder->setTemplate("delegate", nullptr);
+    QCOMPARE(scene->objectById("otherModel"), nullptr);
+}
+
+// Only a holder that makes its instances through QQmlComponent::create()
+// takes a template; Loader3D and Repeater3D go through an incubator.
+void tst_SceneDescV2::templateHolders()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    for (const auto &[type, property] : { std::pair { "Loader3D", "sourceComponent" },
+                                          std::pair { "Repeater3D", "delegate" } }) {
+        Node holder(type);
+        QVERIFY(holder.metaObject());
+        QVERIFY(!holder.templateProperties().contains(property));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(".*cannot hold a template.*")));
+        QCOMPARE(holder.setTemplate(property, std::make_unique<Node>(QByteArrayLiteral("Model"))), nullptr);
+        QVERIFY(holder.templateNames().isEmpty());
+    }
+
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData("import QtQuick3D.Particles3D; ModelParticle3D { }", QUrl());
+    std::unique_ptr<QObject> particle(component.create());
+    if (!particle)
+        QSKIP("QtQuick3D.Particles3D is not available");
+    Node particleHolder(QByteArrayLiteral("ModelParticle3D"));
+    particleHolder.setModule("QtQuick3D.Particles3D");
+    QVERIFY(particleHolder.templateProperties().contains("delegate"));
+}
+
+// References between the nodes of a template go to the instance's own nodes,
+// not to the prototype's (a skinned model to its own skeleton).
+void tst_SceneDescV2::templateInstanceReferences()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+    qmlRegisterType<TemplateProbe>("SceneDescV2Test", 1, 0, "TemplateProbe");
+
+    QQmlEngine engine;
+    QScopedPointer<QObject> parentHolder(makeEngineSceneParent(&engine));
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(parentHolder.data());
+    QVERIFY(sceneParent);
+
+    std::unique_ptr<Component> scene = makeTemplateScene();
+    Object *holder = scene->objectById("holder");
+    auto group = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    group->setId("group");
+    auto part = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    part->setId("part");
+    group->addChild(std::move(part));
+    group->setProperty("target", QByteArray("part"), Property::IsObjectRef | Property::IsDeclared);
+    group->setProperty("material", QByteArray("mat"), Property::IsObjectRef | Property::IsDeclared);
+    holder->setTemplate("delegate", std::move(group));
+    scene->rebuildIndex();
+    QVERIFY(scene->createLiveTree(sceneParent));
+
+    auto *probe = qobject_cast<TemplateProbe *>(holder->liveObject());
+    QVERIFY(probe && probe->instance);
+    auto *instance = qobject_cast<QQuick3DNode *>(probe->instance.data());
+    QVERIFY(instance);
+    QObject *target = instance->property("target").value<QObject *>();
+    QVERIFY(target);
+    QCOMPARE(target, instance->childItems().value(0));
+    QVERIFY(target != scene->objectById("part")->liveObject());
+    // Outside the template, the document's objects.
+    QCOMPARE(instance->property("material").value<QObject *>(), scene->objectById("mat")->liveObject());
+}
+
+// A plain list of objects (not a QML list property) holds references like
+// one: written to the live object, and mirrored back from it, by id.
+void tst_SceneDescV2::objectSequences()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+    qmlRegisterType<NodeListProbe>("SceneDescV2Test", 1, 0, "NodeListProbe");
+
+    QQmlEngine engine;
+    QScopedPointer<QObject> parentHolder(makeEngineSceneParent(&engine));
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(parentHolder.data());
+    QVERIFY(sceneParent);
+
+    Component scene;
+    auto rootPtr = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    rootPtr->setId("root");
+    Node *root = scene.addRoot(std::move(rootPtr));
+    for (const QByteArray &id : { QByteArrayLiteral("a"), QByteArrayLiteral("b") }) {
+        auto child = std::make_unique<Node>(QByteArrayLiteral("Node"));
+        child->setId(id);
+        root->addChild(std::move(child));
+    }
+    auto probePtr = std::make_unique<Node>(QByteArrayLiteral("NodeListProbe"));
+    probePtr->setId("probe");
+    probePtr->setModule("SceneDescV2Test");
+    probePtr->setProperty("nodes", QVariant::fromValue(QByteArrayList { "a", "b" }), Property::IsObjectRefList);
+    Node *probeNode = root->addChild(std::move(probePtr));
+    scene.rebuildIndex();
+    QVERIFY(scene.createLiveTree(sceneParent));
+
+    auto *probe = qobject_cast<NodeListProbe *>(probeNode->liveObject());
+    auto *a = qobject_cast<QQuick3DNode *>(scene.objectById("a")->liveObject());
+    auto *b = qobject_cast<QQuick3DNode *>(scene.objectById("b")->liveObject());
+    QVERIFY(probe && a && b);
+    QCOMPARE(probe->nodes(), (QList<QQuick3DNode *> { a, b }));
+
+    probe->setNodes({ b });
+    const Property *nodes = probeNode->property("nodes");
+    QVERIFY(nodes);
+    QVERIFY(nodes->flags().testFlag(Property::IsObjectRefList));
+    QCOMPARE(nodes->value().value<QByteArrayList>(), QByteArrayList { "b" });
+
+    probeNode->setProperty("nodes", QVariant::fromValue(QByteArrayList { "a" }), Property::IsObjectRefList);
+    QCOMPARE(probe->nodes(), QList<QQuick3DNode *> { a });
+}
+
+// An owned object in an object property is an inline object, as in
+// "instancing: InstanceList { }": its owner is its QObject parent, and it is
+// the property's value, live and in QML.
+void tst_SceneDescV2::inlineObjects()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    QQmlEngine engine;
+    QScopedPointer<QObject> parentHolder(makeEngineSceneParent(&engine));
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(parentHolder.data());
+    QVERIFY(sceneParent);
+
+    Component scene;
+    auto rootPtr = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    rootPtr->setId("root");
+    Node *root = scene.addRoot(std::move(rootPtr));
+    auto modelPtr = std::make_unique<Node>(QByteArrayLiteral("Model"));
+    modelPtr->setId("model");
+    modelPtr->setProperty("source", QUrl(QStringLiteral("#Cube")), Property::IsUrl);
+    // A reference stored before gives way to the inline object.
+    modelPtr->setProperty("instancing", QByteArray("elsewhere"), Property::IsObjectRef);
+    Node *model = root->addChild(std::move(modelPtr));
+    auto list = std::make_unique<Object>(QByteArrayLiteral("InstanceList"));
+    list->setId("instances");
+    model->addOwned("instancing", std::move(list));
+    QVERIFY(!model->property("instancing"));
+    scene.rebuildIndex();
+
+    QVERIFY(scene.createLiveTree(sceneParent));
+    QObject *liveModel = model->liveObject();
+    QObject *liveList = scene.objectById("instances")->liveObject();
+    QVERIFY(liveList);
+    QCOMPARE(liveList->parent(), liveModel);
+    QCOMPARE(liveModel->property("instancing").value<QObject *>(), liveList);
+    // Not mirrored back as a reference.
+    QVERIFY(!model->property("instancing"));
+
+    const QString qml = toQml(scene);
+    QVERIFY2(qml.contains(QLatin1String("instancing: InstanceList {")), qPrintable(qml));
+
+    // Saved and read back, it is still inline.
+    std::unique_ptr<Component> read = Component::fromCbor(scene.toCbor());
+    QCOMPARE(read->objectById("model")->ownedObjects("instancing").size(), size_t(1));
+
+    // Taken out, the property is cleared.
+    std::unique_ptr<Object> taken = model->removeOwned(scene.objectById("instances"));
+    QVERIFY(taken);
+    QVERIFY(!liveModel->property("instancing").value<QObject *>());
+    // And put back.
+    model->addOwned("instancing", std::move(taken));
+    QVERIFY(liveModel->property("instancing").value<QObject *>());
 }
 
 // A ProceduralMesh is the mesh as data: lists of vectors and indexes, and

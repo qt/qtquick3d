@@ -37,8 +37,8 @@ utils/qssgmesh/read
 
 assetutils/qssgscenedescv2/read
     The v2 scene description reader (Component::fromCbor()): every map key,
-    value array and type tag, nested objects, keyframe groups and easing
-    curves, and then both writers, CBOR and QML, over whatever was read, since
+    value array and type tag, nested objects, keyframe groups, easing
+    curves, payloads and templates, and then both writers, CBOR and QML, over whatever was read, since
     they trust the model the reader built. Seeds: documents written by
     tst_scenedescv2 (any Component::toCbor() output will do). Findings go in
     tests/auto/assetutils/scenedescv2/data/fuzz.

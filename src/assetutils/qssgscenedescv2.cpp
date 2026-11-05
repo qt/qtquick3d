@@ -84,6 +84,7 @@ static constexpr QLatin1StringView kModule("module");
 static constexpr QLatin1StringView kProps("props");
 static constexpr QLatin1StringView kChildren("children");
 static constexpr QLatin1StringView kOwned("owned");
+static constexpr QLatin1StringView kTemplates("templates");
 static constexpr QLatin1StringView kMeta("meta");
 // Importer keys, written by Node (Kind::Importer) and Resource
 // (Kind::ResourceImporter); kImports2D is Node-only.
@@ -1126,9 +1127,28 @@ static bool isDeclaredByComposite(const QMetaProperty &property)
     return mo && mo->superClass() && !QQmlMetaType::qmlType(mo).isValid();
 }
 
+static bool holdsComponent(const QMetaProperty &property)
+{
+    return property.metaType() == QMetaType::fromType<QQmlComponent *>();
+}
+
 bool Object::isUserFacingProperty(const QMetaProperty &property)
 {
-    return property.isWritable() && (property.isDesignable() || isDeclaredByComposite(property));
+    // A component property holds a template, not a value (see templates).
+    return property.isWritable() && !holdsComponent(property)
+            && (property.isDesignable() || isDeclaredByComposite(property));
+}
+
+// A plain list of objects (QList<QQuick3DNode *>): QML assigns it like a list
+// property, but it is written and read as a whole.
+static bool holdsObjectSequence(const QMetaProperty &mp)
+{
+    const QMetaType type = mp.metaType();
+    if (!QMetaType::canView(type, QMetaType::fromType<QMetaSequence::Iterable>()))
+        return false;
+    QVariant probe(type);
+    const QMetaSequence::Iterable list = probe.view<QMetaSequence::Iterable>();
+    return list.metaContainer().valueMetaType().flags().testFlag(QMetaType::PointerToQObject);
 }
 
 // A JS array arrives as a QVariantList; store it as the property's list type.
@@ -1267,6 +1287,16 @@ Object *Object::insertOwned(const QByteArray &listProperty, size_t index, std::u
     index = std::min(index, slot->objects.size());
     raw->m_ownerObject = this;
     raw->m_ownerList = listProperty;
+    // Held in an object property, it is that property's value: a reference
+    // stored there before would be written over it.
+    if (const QMetaObject *mo = metaObject()) {
+        const int property = mo->indexOfProperty(listProperty.constData());
+        if (property >= 0 && (mo->property(property).metaType().flags() & QMetaType::PointerToQObject)) {
+            m_properties.erase(std::remove_if(m_properties.begin(), m_properties.end(),
+                                              [&](const Property &p) { return p.name() == listProperty; }),
+                               m_properties.end());
+        }
+    }
     slot->objects.insert(slot->objects.begin() + std::ptrdiff_t(index), std::move(object));
     if (Component *document = indexOwner())
         document->indexObject(raw);
@@ -1346,6 +1376,308 @@ void Object::forEachOwned(const std::function<void(Object *)> &visitor) const
     }
 }
 
+// -----------------------------------------------------------------------------
+// Object: templates
+// -----------------------------------------------------------------------------
+
+static void visitObjectTree(Object *object, const std::function<void(Object *)> &visitor);
+
+// Instantiates the template as it was when the component was made; the
+// instances are not kept in sync.
+class TemplateComponent : public QQmlComponent
+{
+public:
+    TemplateComponent(QQmlEngine *engine, Component *document, std::unique_ptr<Node> root, QObject *parent)
+        : QQmlComponent(engine, parent), m_document(document), m_root(std::move(root))
+    {
+    }
+
+    QObject *create(QQmlContext *context = nullptr) override
+    {
+        Q_UNUSED(context);
+        if (!m_document || !m_root)
+            return nullptr;
+        std::unique_ptr<Node> instance = m_root->clone();
+        // The instance's objects have the prototype's ids; references between
+        // them go to the instance's own (a skinned model to its own skeleton),
+        // anything else to the document's.
+        QHash<QByteArray, Object *> ids;
+        visitObjectTree(instance.get(), [&ids](Object *object) {
+            if (!object->id().isEmpty())
+                ids.insert(object->id(), object);
+        });
+        m_document->m_idScopes.push_back(&ids);
+        instance->createAndBindSubtree(nullptr, m_document);
+        instance->pushAndObserveSubtree();
+        m_document->m_idScopes.pop_back();
+        QObject *live = instance->liveObject();
+        instance->detach();
+        return live;
+    }
+    QObject *beginCreate(QQmlContext *context) override { return create(context); }
+    void completeCreate() override {}
+
+    // The document is going away; nothing more is made from it.
+    void invalidate() { m_document = nullptr; }
+
+private:
+    Component *m_document;
+    std::unique_ptr<Node> m_root;
+};
+
+// A template makes its instances through QQmlComponent::create(), which the
+// particle delegates call. Others, Loader3D's sourceComponent and
+// Repeater3D's delegate among them, go through an incubator and would get
+// nothing from a template.
+namespace {
+struct TemplateProperties
+{
+    QMutex mutex;
+    QList<std::pair<QByteArray, QByteArray>> list = {
+        { "QQuick3DParticleModelParticle", "delegate" },
+        { "QQuick3DParticleModelBlendParticle", "delegate" },
+        { "QQuick3DParticleModelShape", "delegate" },
+    };
+};
+} // namespace
+Q_GLOBAL_STATIC(TemplateProperties, templatePropertyList)
+
+void Object::registerTemplateProperty(const QByteArray &className, const QByteArray &property)
+{
+    TemplateProperties *properties = templatePropertyList();
+    QMutexLocker locker(&properties->mutex);
+    if (!properties->list.contains(std::pair(className, property)))
+        properties->list.append({ className, property });
+}
+
+bool Object::isTemplateProperty(const QMetaProperty &property)
+{
+    if (!property.isWritable() || !holdsComponent(property) || !property.enclosingMetaObject())
+        return false;
+    const std::pair<QByteArray, QByteArray> key(property.enclosingMetaObject()->className(), property.name());
+    TemplateProperties *properties = templatePropertyList();
+    QMutexLocker locker(&properties->mutex);
+    return properties->list.contains(key);
+}
+
+QByteArrayList Object::templateProperties() const
+{
+    QByteArrayList names;
+    if (const QMetaObject *mo = metaObject()) {
+        for (int i = 0; i < mo->propertyCount(); ++i) {
+            const QMetaProperty mp = mo->property(i);
+            if (isTemplateProperty(mp))
+                names.append(mp.name());
+        }
+    }
+    return names;
+}
+
+QByteArrayList Object::templateNames() const
+{
+    QByteArrayList names;
+    for (const TemplateSlot &slot : m_templates)
+        names.append(slot.property);
+    return names;
+}
+
+Node *Object::templateRoot(const QByteArray &property) const
+{
+    for (const TemplateSlot &slot : m_templates) {
+        if (slot.property == property)
+            return slot.root.get();
+    }
+    return nullptr;
+}
+
+// Visits object's owned objects and the templates they hold (a particle
+// shape an emitter declares, holding the model it emits from).
+static void visitOwned(Object *object, const std::function<void(Object *)> &visitor)
+{
+    object->forEachOwned([&visitor](Object *owned) {
+        visitor(owned);
+        owned->forEachTemplateObject(visitor);
+    });
+}
+
+static void visitTemplateTree(Node *node, const std::function<void(Object *)> &visitor)
+{
+    visitor(node);
+    visitOwned(node, visitor);
+    node->forEachTemplateObject(visitor);
+    for (const std::unique_ptr<Node> &child : node->children())
+        visitTemplateTree(child.get(), visitor);
+}
+
+void Object::forEachTemplateObject(const std::function<void(Object *)> &visitor) const
+{
+    for (const TemplateSlot &slot : m_templates) {
+        if (slot.root)
+            visitTemplateTree(slot.root.get(), visitor);
+    }
+}
+
+Node *Object::setTemplate(const QByteArray &property, std::unique_ptr<Node> root)
+{
+    if (!root) {
+        takeTemplate(property);
+        return nullptr;
+    }
+    if (const QMetaObject *mo = metaObject()) {
+        const int index = mo->indexOfProperty(property.constData());
+        if (index >= 0 && !isTemplateProperty(mo->property(index))) {
+            qCWarning(lcSceneDescV2, "'%s' of '%s' cannot hold a template; only particle delegates can",
+                      property.constData(), m_id.constData());
+            return nullptr;
+        }
+    }
+    TemplateSlot *slot = nullptr;
+    for (TemplateSlot &candidate : m_templates) {
+        if (candidate.property == property)
+            slot = &candidate;
+    }
+    if (!slot) {
+        m_templates.push_back(TemplateSlot{ property, nullptr, false });
+        slot = &m_templates.back();
+    } else {
+        destroyTemplateLive(*slot);
+        slot->root->m_templateHolder = nullptr;
+        // The old tree goes; no id may lead to it any more.
+        if (Component *document = indexOwner())
+            document->unindexObject(slot->root.get());
+    }
+    root->m_templateHolder = this;
+    root->m_templateProperty = property;
+    slot->root = std::move(root);
+    Node *raw = slot->root.get();
+    if (Component *document = indexOwner())
+        document->indexObject(raw);
+    if (m_obj)
+        createTemplatesLive();
+    return raw;
+}
+
+std::unique_ptr<Node> Object::takeTemplate(const QByteArray &property)
+{
+    for (auto it = m_templates.begin(); it != m_templates.end(); ++it) {
+        if (it->property != property)
+            continue;
+        destroyTemplateLive(*it);
+        std::unique_ptr<Node> root = std::move(it->root);
+        m_templates.erase(it);
+        if (root) {
+            root->m_templateHolder = nullptr;
+            // The caller may drop it, so no id may lead to it any more.
+            if (Component *document = indexOwner())
+                document->unindexObject(root.get());
+        }
+        writeTemplateComponent(property);
+        return root;
+    }
+    return nullptr;
+}
+
+Object *Object::templateHolder(QByteArray *property) const
+{
+    const Object *o = this;
+    while (o && !o->m_templateHolder) {
+        if (o->m_kind == Kind::Node || o->m_kind == Kind::Importer)
+            o = static_cast<const Node *>(o)->parent();
+        else
+            o = o->m_ownerObject;
+    }
+    if (!o)
+        return nullptr;
+    if (property)
+        *property = o->m_templateProperty;
+    return o->m_templateHolder;
+}
+
+void Object::createTemplatesLive()
+{
+    if (!m_obj)
+        return;
+    for (TemplateSlot &slot : m_templates) {
+        if (!slot.root)
+            continue;
+        if (!slot.root->m_obj) {
+            // The prototype, for editing: not in the scene, and gone with
+            // the holder's live object.
+            slot.root->createAndBindSubtree(nullptr, m_component);
+            if (QObject *prototype = slot.root->m_obj.data())
+                prototype->setParent(m_obj);
+            slot.root->pushAndObserveSubtree();
+        }
+        writeTemplateComponent(slot.property);
+        slot.ready = true;
+    }
+}
+
+void Object::destroyTemplateLive(TemplateSlot &slot)
+{
+    slot.ready = false;
+    if (!slot.root || !slot.root->m_obj)
+        return;
+    QObject *prototype = slot.root->m_obj.data();
+    slot.root->detach();
+    prototype->deleteLater();
+}
+
+void Object::writeTemplateComponent(const QByteArray &property)
+{
+    if (!m_obj)
+        return;
+    // Checked again here: a template read before the type resolved got past
+    // setTemplate()'s check.
+    const int index = m_obj->metaObject()->indexOfProperty(property.constData());
+    if (index < 0 || !isTemplateProperty(m_obj->metaObject()->property(index))) {
+        qCWarning(lcSceneDescV2, "'%s' has no property '%s' that can hold a template", m_id.constData(),
+                  property.constData());
+        return;
+    }
+    const QMetaProperty mp = m_obj->metaObject()->property(index);
+    QObject *previous = mp.read(m_obj).value<QQmlComponent *>();
+    QQmlComponent *component = nullptr;
+    if (Node *root = templateRoot(property)) {
+        QQmlEngine *engine = findEngine(m_obj);
+        if (!engine) {
+            qCWarning(lcSceneDescV2, "Cannot make the template '%s' of '%s': the live object has no QML engine",
+                      property.constData(), m_id.constData());
+        } else {
+            auto *made = new TemplateComponent(engine, m_component, root->clone(), m_obj);
+            if (m_component) {
+                m_component->m_templateComponents.removeIf(
+                        [](const QPointer<TemplateComponent> &c) { return c.isNull(); });
+                m_component->m_templateComponents.append(made);
+            }
+            component = made;
+        }
+    }
+    {
+        SyncAgent::Guard guard(m_agent.get());
+        mp.write(m_obj, QVariant::fromValue(component));
+    }
+    if (auto *made = dynamic_cast<TemplateComponent *>(previous); made && previous != component) {
+        if (m_component)
+            m_component->m_templateComponents.removeOne(made);
+        made->deleteLater();
+    }
+}
+
+void Object::templateChanged()
+{
+    QByteArray property;
+    Object *holder = templateHolder(&property);
+    if (!holder || !holder->m_obj)
+        return;
+    // Not while the prototype is being made: the holder writes the
+    // component once it is.
+    for (const TemplateSlot &slot : holder->m_templates) {
+        if (slot.property == property && slot.ready)
+            holder->writeTemplateComponent(property);
+    }
+}
+
 void Object::copyInto(Object &copy) const
 {
     copy.m_module = m_module;
@@ -1358,6 +1690,10 @@ void Object::copyInto(Object &copy) const
     for (const OwnedSlot &slot : m_owned) {
         for (const std::unique_ptr<Object> &child : slot.objects)
             copy.addOwned(slot.listProperty, child->cloneObject());
+    }
+    for (const TemplateSlot &slot : m_templates) {
+        if (slot.root)
+            copy.setTemplate(slot.property, slot.root->clone());
     }
 }
 
@@ -1483,6 +1819,16 @@ void Object::write(QCborStreamWriter &writer) const
         writer.endMap();
     }
 
+    if (!m_templates.empty()) {
+        writer.append(kTemplates);
+        writer.startMap(quint64(m_templates.size()));
+        for (const TemplateSlot &slot : m_templates) {
+            writer.append(QString::fromUtf8(slot.property));
+            slot.root->write(writer);
+        }
+        writer.endMap();
+    }
+
     writeExtra(writer);
 
     writer.endMap();
@@ -1542,6 +1888,21 @@ bool Object::readKey(const QString &key, QCborStreamReader &reader)
                 }
                 if (reader.lastError() == QCborError::NoError)
                     reader.leaveContainer();
+            }
+            if (reader.lastError() == QCborError::NoError)
+                reader.leaveContainer();
+        } else {
+            reader.next();
+        }
+    } else if (key == kTemplates) {
+        if (reader.isMap()) {
+            reader.enterContainer();
+            while (reader.lastError() == QCborError::NoError && reader.hasNext()) {
+                const QByteArray property = readString(reader).toUtf8();
+                std::unique_ptr<Object> root =
+                        readObject(reader, [] { return std::make_unique<Node>(QByteArray{}); });
+                if (root && (root->kind() == Kind::Node || root->kind() == Kind::Importer))
+                    setTemplate(property, std::unique_ptr<Node>(static_cast<Node *>(root.release())));
             }
             if (reader.lastError() == QCborError::NoError)
                 reader.leaveContainer();
@@ -1665,6 +2026,12 @@ void Object::detach()
         for (const std::unique_ptr<Object> &child : slot.objects)
             child->detach();
     }
+    // The prototypes are QObject children of the live object and go with it.
+    for (TemplateSlot &slot : m_templates) {
+        slot.ready = false;
+        if (slot.root)
+            slot.root->detach();
+    }
     m_classBegun = false;
     if (m_agent) {
         m_agent->disconnectAll();
@@ -1768,8 +2135,10 @@ void Object::createOwnedLive(Component *owner)
 
 void Object::pushLiveTree()
 {
-    if (m_obj)
+    if (m_obj) {
         pushProperties();
+        createTemplatesLive();
+    }
     for (const OwnedSlot &slot : m_owned) {
         for (const std::unique_ptr<Object> &child : slot.objects)
             child->pushLiveTree();
@@ -1805,6 +2174,25 @@ void Object::rebuildLiveList(const QByteArray &listProperty)
 {
     if (!m_obj)
         return;
+    // An object property holds one owned object: an inline object, as an
+    // emitter holds "shape: ParticleShape3D { }", whose QObject parent it is.
+    const QMetaObject *mo = m_obj->metaObject();
+    const int index = mo->indexOfProperty(listProperty.constData());
+    if (index >= 0 && (mo->property(index).metaType().flags() & QMetaType::PointerToQObject)) {
+        const QMetaProperty mp = mo->property(index);
+        const OwnedList &objects = ownedObjects(listProperty);
+        if (objects.size() > 1)
+            qCWarning(lcSceneDescV2, "'%s' holds %zu objects in '%s', which takes one", m_id.constData(),
+                      objects.size(), listProperty.constData());
+        QObject *value = objects.empty() ? nullptr : objects.front()->m_obj.data();
+        SyncAgent::Guard guard(m_agent.get());
+        // A null of the property's own type: a null QObject * does not
+        // convert to it.
+        if (!mp.write(m_obj, value ? QVariant::fromValue(value) : QVariant(mp.metaType())))
+            qCWarning(lcSceneDescV2, "Cannot set '%s' of '%s' to the object it holds", listProperty.constData(),
+                      m_id.constData());
+        return;
+    }
     QQmlListReference ref(m_obj, listProperty.constData());
     if (!ref.isValid() || !ref.canAppend()) {
         qCWarning(lcSceneDescV2, "'%s' has no list property '%s' to hold owned objects", m_id.constData(),
@@ -1903,17 +2291,31 @@ void Object::writeProperty(Property &p, bool refreshAliases, bool ignoreSyncGuar
     const QMetaProperty mp = m_obj->metaObject()->property(idx);
 
     if (p.flags().testFlag(Property::IsObjectRefList)) {
+        const QByteArrayList ids = p.value().value<QByteArrayList>();
+        QList<QObject *> objects;
+        for (const QByteArray &id : ids) {
+            Object *o = m_component ? m_component->objectById(id) : nullptr;
+            if (o && o->liveObject())
+                objects.append(o->liveObject());
+        }
         QQmlListReference ref(m_obj, p.name().constData());
         if (ref.isValid() && ref.canClear() && ref.canAppend()) {
             ref.clear();
-            const QByteArrayList ids = p.value().value<QByteArrayList>();
-            for (const QByteArray &id : ids) {
-                Object *o = m_component ? m_component->objectById(id) : nullptr;
-                if (o && o->liveObject())
-                    ref.append(o->liveObject());
+            for (QObject *object : std::as_const(objects))
+                ref.append(object);
+        } else if (holdsObjectSequence(mp)) {
+            QVariant typed(mp.metaType());
+            QMetaSequence::Iterable list = typed.view<QMetaSequence::Iterable>();
+            const QMetaType element = list.metaContainer().valueMetaType();
+            for (QObject *object : std::as_const(objects)) {
+                QVariant entry = QVariant::fromValue(object);
+                if (entry.convert(element))
+                    list.append(entry);
             }
+            mp.write(m_obj, typed);
         }
         p.clearDirty();
+        templateChanged();
         return;
     }
 
@@ -1926,6 +2328,7 @@ void Object::writeProperty(Property &p, bool refreshAliases, bool ignoreSyncGuar
     p.clearDirty();
     if (refreshAliases)
         refreshStoredAliases(p);
+    templateChanged();
 }
 
 // Whether v holds a number-like value, so two variants of different numeric
@@ -2013,13 +2416,30 @@ void Object::pullProperty(const QMetaProperty &mp, bool notify)
         return;
 
     const QByteArray name = mp.name();
+    // A property holding an owned object is the owned object, not a value.
+    if (!ownedObjects(name).empty())
+        return;
     if (m_component && m_component->syncMode(this, name) != SyncMode::Full)
         return; // the live value is not the description's
     const QVariant v = mp.read(m_obj);
     Property *p = property(name);
     const QVariant oldValue = p ? p->value() : QVariant();
 
-    if (mp.metaType().flags() & QMetaType::PointerToQObject) {
+    if (holdsObjectSequence(mp)) {
+        QByteArrayList ids;
+        for (const QVariant &entry : v.value<QVariantList>()) {
+            Object *o = m_component ? m_component->objectByLive(entry.value<QObject *>()) : nullptr;
+            if (o)
+                ids.append(o->id());
+        }
+        if (!p) {
+            m_properties.emplace_back(name, QVariant::fromValue(ids), Property::IsObjectRefList);
+            p = &m_properties.back();
+        } else {
+            p->m_value = QVariant::fromValue(ids);
+            p->m_flags = p->flags() | Property::IsObjectRefList;
+        }
+    } else if (mp.metaType().flags() & QMetaType::PointerToQObject) {
         QObject *target = v.value<QObject *>();
         QByteArray id;
         if (target && m_component) {
@@ -2063,6 +2483,7 @@ void Object::handleLivePropertyChanged(int metaPropIndex)
     pullProperty(mp, true);
     if (m_component && mp.metaType().id() == QMetaType::QUrl)
         m_component->holdLiveUrl(this, mp.name(), mp.read(m_obj).toUrl());
+    templateChanged();
 }
 
 void Object::startObserving()
@@ -2864,6 +3285,10 @@ Component::Component() = default;
 
 Component::~Component()
 {
+    for (const QPointer<TemplateComponent> &component : std::as_const(m_templateComponents)) {
+        if (component)
+            component->invalidate();
+    }
     // Detach while the reverse index is still valid for the destructors.
     for (Node *root : m_roots)
         root->detach();
@@ -3067,7 +3492,8 @@ int Component::clearReferencesTo(const QByteArray &id)
 static void visitNodeTree(Node *node, const std::function<void(Object *)> &visitor)
 {
     visitor(node);
-    node->forEachOwned(visitor);
+    visitOwned(node, visitor);
+    node->forEachTemplateObject(visitor);
     for (const std::unique_ptr<Node> &child : node->children())
         visitNodeTree(child.get(), visitor);
 }
@@ -3079,26 +3505,29 @@ void Component::forEachObject(const std::function<void(Object *)> &visitor) cons
     const std::vector<Resource *> resources = m_resources;
     for (Resource *resource : resources) {
         visitor(resource);
-        resource->forEachOwned(visitor);
+        visitOwned(resource, visitor);
+        resource->forEachTemplateObject(visitor);
     }
     const std::vector<Object *> custom = m_customObjects;
     for (Object *object : custom) {
         visitor(object);
-        object->forEachOwned(visitor);
+        visitOwned(object, visitor);
+        object->forEachTemplateObject(visitor);
     }
     const std::vector<Node *> roots = m_roots;
     for (Node *root : roots)
         visitNodeTree(root, visitor);
 }
 
-// Visits object, its node subtree and owned objects.
+// Visits object, its node subtree, owned objects and templates.
 static void visitObjectTree(Object *object, const std::function<void(Object *)> &visitor)
 {
     if (object->kind() == Object::Kind::Node || object->kind() == Object::Kind::Importer) {
         visitNodeTree(static_cast<Node *>(object), visitor);
     } else {
         visitor(object);
-        object->forEachOwned(visitor);
+        visitOwned(object, visitor);
+        object->forEachTemplateObject(visitor);
     }
 }
 
@@ -3159,6 +3588,10 @@ void Component::rebuildIndex()
 
 Object *Component::objectById(const QByteArray &id) const
 {
+    for (auto it = m_idScopes.crbegin(); it != m_idScopes.crend(); ++it) {
+        if (Object *object = (*it)->value(id, nullptr))
+            return object;
+    }
     return m_byId.value(id, nullptr);
 }
 

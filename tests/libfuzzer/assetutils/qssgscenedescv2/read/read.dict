@@ -16,6 +16,9 @@
 "source"
 "importer"
 "item2d"
+"importOptions"
+"templates"
+"payload"
 # Value type tags.
 "ref"
 "reflist"

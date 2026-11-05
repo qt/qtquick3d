@@ -8,6 +8,7 @@ import QtQml
 import QtQuick
 import QtQuick3D
 import QtQuick3D.Helpers
+import QtQuick3D.Particles3D
 import QtQuick.Timeline
 import QtQuick.Timeline.BlendTrees
 

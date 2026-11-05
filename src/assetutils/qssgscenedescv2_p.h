@@ -54,6 +54,7 @@ class Object;
 class Node;
 class Component;
 class SyncAgent;
+class TemplateComponent;
 
 // Which side wins when an Object is attached to a live QObject.
 enum class AttachMode { PushDescToObject, AdoptObjectValues };
@@ -176,7 +177,8 @@ public:
     const QMetaObject *metaObject() const;
 
     // Whether the property is worth mirroring into the description: writable,
-    // and designable or declared in a QML document.
+    // and designable or declared in a QML document, but not a component
+    // property, which holds a template.
     static bool isUserFacingProperty(const QMetaProperty &property);
 
     // A QVariantList for a value-list property is stored as the list type.
@@ -213,6 +215,30 @@ public:
     std::unique_ptr<Object> removeOwned(Object *object);
     // Visits them depth first, recursively.
     void forEachOwned(const std::function<void(Object *)> &visitor) const;
+
+    // Templates are node trees held in QQmlComponent properties, such as a
+    // ModelParticle3D's delegate. They belong to the holder like owned objects
+    // but are not in the scene. While live, the template is instantiated once
+    // as an editable prototype, and the property gets a component that
+    // instantiates the description. Any change in the template replaces that
+    // component, so the holder rebuilds what it made from the old one.
+    QByteArrayList templateNames() const;
+    Node *templateRoot(const QByteArray &property) const;
+    // Destroys the previous template in property.
+    Node *setTemplate(const QByteArray &property, std::unique_ptr<Node> root);
+    std::unique_ptr<Node> takeTemplate(const QByteArray &property);
+    // Returns null unless this is a node in a template.
+    Object *templateHolder(QByteArray *property = nullptr) const;
+    // Only properties whose class instantiates the component through the
+    // virtual QQmlComponent::create() can take a template: the particle
+    // delegates (ModelParticle3D, ModelBlendParticle3D and
+    // ParticleModelShape3D), and any registered with
+    // registerTemplateProperty(). setTemplate() refuses others.
+    static bool isTemplateProperty(const QMetaProperty &property);
+    static void registerTemplateProperty(const QByteArray &className, const QByteArray &property);
+    QByteArrayList templateProperties() const;
+    // Visits them depth first, with their owned objects and nested templates.
+    void forEachTemplateObject(const std::function<void(Object *)> &visitor) const;
 
     // Returns a detached deep copy; ids are copied as they are.
     virtual std::unique_ptr<Object> cloneObject() const;
@@ -333,10 +359,27 @@ protected:
     QByteArray m_ownerList;
     bool m_classBegun = false; // classBegin() called, componentComplete() pending
 
+    struct TemplateSlot
+    {
+        QByteArray property;
+        std::unique_ptr<Node> root;
+        bool ready = false; // the prototype is made and the property has its component
+    };
+    std::vector<TemplateSlot> m_templates;
+    // Only a template's root has these set.
+    Object *m_templateHolder = nullptr;
+    QByteArray m_templateProperty;
+    void createTemplatesLive();
+    void destroyTemplateLive(TemplateSlot &slot);
+    void writeTemplateComponent(const QByteArray &property);
+    // Called on any object in a template when it changes.
+    void templateChanged();
+
     friend class Component;
     friend class SyncAgent;
     friend class Node;
     friend class Resource;
+    friend class TemplateComponent;
 };
 
 // A Resource is a material, texture or other object outside the node tree.
@@ -427,8 +470,10 @@ private:
     QPointer<QObject> m_importedHolder; // owns importedComponent()
     QVariantMap m_importOptions;
 
+    friend class Object;
     friend class Component;
     friend class SyncAgent;
+    friend class TemplateComponent;
 };
 
 // An Importer is a node instantiated from a document, such as a QML file or a
@@ -507,7 +552,7 @@ public:
     int repushReferencesTo(const QByteArray &id);
     int repushReferencesTo(const QSet<QByteArray> &ids);
 
-    // The visit includes owned objects.
+    // The visit includes owned objects and templates.
     void forEachObject(const std::function<void(Object *)> &visitor) const;
 
     // Returns null without a live tree.
@@ -564,9 +609,9 @@ public:
     static std::unique_ptr<Component> fromCbor(QIODevice *device, const QUrl &baseUrl = QUrl());
 
     // Version 3 added owned objects, object metadata and specialized types
-    // (keyframe groups), version 4 payloads; version 2 documents are still
-    // read.
-    static constexpr int formatVersion = 4;
+    // (keyframe groups), version 4 payloads, version 5 templates; version 2
+    // documents are still read.
+    static constexpr int formatVersion = 5;
     static constexpr int oldestReadableFormatVersion = 2;
 
     // Returns the first root's live object.
@@ -611,7 +656,7 @@ public:
     }
     void notifyImportInstantiated(Object *importer, QObject *live) const;
 
-    // Both include the node subtree and owned objects.
+    // Both include the node subtree, owned objects and templates.
     void indexObject(Object *object);
     void unindexObject(Object *object);
 
@@ -638,13 +683,19 @@ private:
     std::unique_ptr<LivePayloads> m_livePayloads;
 
     QHash<QByteArray, Object *> m_byId;
+    // While a template instance is made, its own objects, which share the
+    // prototype's ids; innermost last.
+    std::vector<const QHash<QByteArray, Object *> *> m_idScopes;
     QHash<QObject *, Object *> m_byLive;
     PropertyChangedCallback m_propertyChanged;
     SyncPolicy m_syncPolicy;
     bool m_observingLive = true;
     ImportInstantiatedCallback m_importInstantiated;
+    // They instantiate from this description, so they must not outlive it.
+    QList<QPointer<TemplateComponent>> m_templateComponents;
 
     friend class Object;
+    friend class TemplateComponent;
     friend class ::tst_SceneDescV2; // checks m_byLive, which no lookup can show
 };
 

@@ -275,7 +275,8 @@ private:
     void assignId(const Object &object);
     void noteModule(const Object &object);
 
-    void writeObject(const Object &object, QLatin1StringView suffix = {}, bool documentRoot = false);
+    void writeObject(const Object &object, QLatin1StringView suffix = {}, bool documentRoot = false,
+                     const QString &prefix = QString());
     void writeNode(const Node &node);
     void writeImporterHeader(const Node &node);
     void writeProperties(const Object &object, const QByteArray &skip = {});
@@ -289,6 +290,7 @@ private:
     QString referencesToQml(const QStringList &ids) const;
     void writeChildObjects(const Node &node);
     void writeOwnedObjects(const Object &object);
+    void writeTemplates(const Object &object);
     void writeKeyframes(const KeyframeGroup &group);
     void writeEasing(const QString &prefix, const QEasingCurve &curve, QStringList *inlineParts = nullptr);
     bool skipProperty(const Object &object, const Property &property) const;
@@ -438,7 +440,11 @@ void Writer::collect(const Object &object)
     object.forEachOwned([this](Object *owned) {
         assignId(*owned);
         noteModule(*owned);
+        for (const QByteArray &name : owned->templateNames())
+            collectNode(*owned->templateRoot(name));
     });
+    for (const QByteArray &name : object.templateNames())
+        collectNode(*object.templateRoot(name));
     if (object.kind() == Object::Kind::ResourceImporter) {
         // Declared as its component element; it has no module of its own.
         const ImportInfo info = importInfoFor(object, m_options.baseUrl);
@@ -459,6 +465,8 @@ void Writer::collectNode(const Node &node)
             assignId(*owned);
             noteModule(*owned);
         });
+        for (const QByteArray &name : node.templateNames())
+            collectNode(*node.templateRoot(name));
         const ImportInfo info = importInfoFor(node, m_options.baseUrl);
         // Loader3D and the Node around a 2D import come from QtQuick3D; the
         // QtQuick Loader is covered by the always-present QtQuick import.
@@ -511,7 +519,7 @@ void Writer::noteModule(const Object &object)
         m_modules.insert(QString(kDefaultModule));
 }
 
-void Writer::writeObject(const Object &object, QLatin1StringView suffix, bool documentRoot)
+void Writer::writeObject(const Object &object, QLatin1StringView suffix, bool documentRoot, const QString &prefix)
 {
     QString element = QString::fromUtf8(object.typeName());
     if (object.kind() == Object::Kind::ResourceImporter) {
@@ -531,7 +539,7 @@ void Writer::writeObject(const Object &object, QLatin1StringView suffix, bool do
         line() << "// skipped an object without a valid type name\n";
         return;
     }
-    line() << element << " {\n";
+    line() << prefix << element << " {\n";
     ++m_depth;
     if (const auto it = m_qmlIds.constFind(&object); it != m_qmlIds.cend())
         line() << "id: " << it.value() << '\n';
@@ -542,6 +550,7 @@ void Writer::writeObject(const Object &object, QLatin1StringView suffix, bool do
             line() << "property real framesPerSecond: " << number(fps.toDouble()) << '\n';
     }
     writeProperties(object);
+    writeTemplates(object);
     writeOwnedObjects(object);
     if (const auto *group = dynamic_cast<const KeyframeGroup *>(&object))
         writeKeyframes(*group);
@@ -591,12 +600,37 @@ void Writer::writeOwnedObjects(const Object &object)
             }
             continue;
         }
+        // An object property holds one inline object.
+        if (const QMetaObject *mo = object.metaObject()) {
+            const int index = mo->indexOfProperty(listProperty.constData());
+            if (index >= 0 && (mo->property(index).metaType().flags() & QMetaType::PointerToQObject)) {
+                writeObject(*owned.front(), QLatin1StringView(), false,
+                            QString::fromUtf8(listProperty) + QLatin1StringView(": "));
+                continue;
+            }
+        }
         line() << listProperty << ": [\n";
         ++m_depth;
         for (size_t i = 0; i < owned.size(); ++i)
             writeObject(*owned[i], i + 1 < owned.size() ? QLatin1StringView(",") : QLatin1StringView());
         --m_depth;
         line() << "]\n";
+    }
+}
+
+// A template is an inline Component around its node tree; ids outside it
+// are in scope inside, so its references read as anywhere else.
+void Writer::writeTemplates(const Object &object)
+{
+    for (const QByteArray &name : object.templateNames()) {
+        const Node *root = object.templateRoot(name);
+        if (!root)
+            continue;
+        line() << name << ": Component {\n";
+        ++m_depth;
+        writeNode(*root);
+        --m_depth;
+        line() << "}\n";
     }
 }
 
@@ -753,6 +787,7 @@ void Writer::writeNode(const Node &node)
     writeProperties(node, owner ? QByteArrayLiteral("materials") : QByteArray());
     if (owner)
         line() << "materials: " << variantMaterialsToQml(node, *owner) << '\n';
+    writeTemplates(node);
     writeOwnedObjects(node);
     writeChildObjects(node);
     if (is2D) {
