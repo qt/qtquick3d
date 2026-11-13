@@ -905,7 +905,7 @@ qt_internal_add_shaders(Quick3DRuntimeRender "res_shaders_composite_weightedblen
     OPTIMIZED
     MULTIVIEW
     PERTARGETCOMPILE
-    GLSL "300es,150"
+    GLSL "320es,150"
     PREFIX
         "/"
     FILES
