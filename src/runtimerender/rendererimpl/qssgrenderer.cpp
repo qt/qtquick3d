@@ -209,6 +209,7 @@ static void cleanupResourcesImpl(const QSSGRenderContextInterface &rci, const Co
         } else if (resource->type == QSSGRenderGraphObject::Type::Model) {
             auto model = static_cast<QSSGRenderModel*>(resource);
             QSSGRhiContextPrivate::get(rhiCtx.get())->cleanupDrawCallData(model);
+            QSSGRhiContextPrivate::get(rhiCtx.get())->releaseModelInstanceData(model);
             delete model->particleBuffer;
         } else if (QSSGRenderGraphObject::isMaterial(resource->type)) {
             QSSGRhiContextPrivate::get(rhiCtx.get())->cleanupDrawCallDataForResource(resource);

@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
 #include <QTest>
+#include <QQuickItem>
 #include <QQuickView>
+
+#include <QtQuick3D/private/qquick3dmodel_p.h>
+#include <QtQuick3D/private/qquick3dobject_p.h>
+#include <QtQuick3D/private/qquick3dscenemanager_p.h>
+#include <ssg/qssgrendercontextcore.h>
+#include <QtQuick3DRuntimeRender/private/qssgrendermodel_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhicontext_p.h>
 
 #include "../shared/util.h"
 
@@ -14,6 +22,9 @@ private slots:
     void initTestCase() override;
     void lod_data();
     void lod();
+    void lodTableSwitch();
+    void lodRelease();
+    void lodRangeUnset();
 };
 
 void tst_Instancing::initTestCase()
@@ -82,6 +93,106 @@ void tst_Instancing::lod()
     QVERIFY(comparePixelNormPos(result, NearPos, 0.5, nearVisible ? Qt::white : Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, MidPos, 0.5, midVisible ? Qt::white : Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, FarPos, 0.5, farVisible ? Qt::white : Qt::black, FUZZ));
+}
+
+// A model that switches to another table draws that one, even when the two tables have the
+// same update count.
+void tst_Instancing::lodTableSwitch()
+{
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setSource(testFileUrl(QLatin1String("tableswitch.qml")));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QColor color = result.pixelColor(result.width() / 2, result.height() / 2);
+    QVERIFY2(color.red() > 128 && color.blue() < 64, qPrintable(color.name()));
+
+    view.rootObject()->setProperty("useBlue", true);
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    color = result.pixelColor(result.width() / 2, result.height() / 2);
+    QVERIFY2(color.blue() > 128 && color.red() < 64, qPrintable(color.name()));
+}
+
+// The copy of the instances that a model with instancingLodMin/Max keeps is released with
+// the model.
+void tst_Instancing::lodRelease()
+{
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setSource(testFileUrl(QLatin1String("tableswitch.qml")));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QVERIFY(!grab(&view).isNull());
+
+    QQuick3DWindowAttachment *wa = QQuick3DSceneManager::getOrSetWindowAttachment(view);
+    QVERIFY(wa && wa->rci());
+    QSSGRhiContextPrivate *rhiCtx = QSSGRhiContextPrivate::get(wa->rci()->rhiContext().get());
+    QVERIFY(rhiCtx);
+    auto *model = view.rootObject()->property("model").value<QQuick3DModel *>();
+    QVERIFY(model);
+    const auto *renderModel = static_cast<const QSSGRenderModel *>(QQuick3DObjectPrivate::get(model)->spatialNode);
+    QVERIFY(renderModel);
+    QVERIFY(rhiCtx->m_instanceBuffersLod.contains(renderModel));
+
+    // Deleted rather than hidden, as a hidden model keeps its render node and its data. The
+    // render node is released on the render thread, in a later frame.
+    delete model;
+    for (int frame = 0; frame < 10 && rhiCtx->m_instanceBuffersLod.contains(renderModel); ++frame)
+        QVERIFY(waitForFrames(&view, 1));
+    QVERIFY(!rhiCtx->m_instanceBuffersLod.contains(renderModel));
+}
+
+// A model that stops using instancingLodMin/Max draws the whole table again, and only the
+// instances in the range when the same range is set again while nothing moved.
+void tst_Instancing::lodRangeUnset()
+{
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setInitialProperties({ { QLatin1String("lodMin"), 0.0 }, { QLatin1String("lodMax"), 750.0 } });
+    view.setSource(testFileUrl(QLatin1String("lodinstancing.qml")));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
+
+    QVERIFY(view.rootObject()->setProperty("lodMin", -1.0));
+    QVERIFY(view.rootObject()->setProperty("lodMax", -1.0));
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::white, FUZZ));
+
+    // The count is checked rather than the picture: the instances drawn past the culled ones
+    // would be read from the unwritten part of the buffer.
+    auto *model = view.rootObject()->property("model").value<QQuick3DModel *>();
+    QVERIFY(model);
+    const auto *renderModel = static_cast<const QSSGRenderModel *>(QQuick3DObjectPrivate::get(model)->spatialNode);
+    QVERIFY(renderModel);
+    QCOMPARE(renderModel->instanceCount(), 3);
+
+    QVERIFY(view.rootObject()->setProperty("lodMin", 0.0));
+    QVERIFY(view.rootObject()->setProperty("lodMax", 750.0));
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QCOMPARE(renderModel->instanceCount(), 1);
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
 }
 
 QTEST_MAIN(tst_Instancing)
