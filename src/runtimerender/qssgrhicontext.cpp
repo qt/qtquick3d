@@ -1530,14 +1530,32 @@ void QSSGRhiContextPrivate::releaseInstanceBuffer(QSSGRenderInstanceTable *insta
 {
     auto it = m_instanceBuffers.constFind(instanceTable);
     if (it != m_instanceBuffers.constEnd()) {
-        it->buffer->destroy();
+        if (it->owned)
+            delete it->buffer;
         m_instanceBuffers.erase(it);
+    }
+
+    // Forget this table in the per-model copies built from it, so that they are rebuilt even
+    // if a new table later gets the same address.
+    for (auto &instanceData : m_instanceBuffersLod) {
+        if (instanceData.table == instanceTable)
+            instanceData.table = nullptr;
     }
 }
 
 QSSGRhiInstanceBufferData &QSSGRhiContextPrivate::instanceBufferData(const QSSGRenderModel *model)
 {
     return m_instanceBuffersLod[model];
+}
+
+void QSSGRhiContextPrivate::releaseModelInstanceData(const QSSGRenderModel *model)
+{
+    auto it = m_instanceBuffersLod.constFind(model);
+    if (it != m_instanceBuffersLod.constEnd()) {
+        if (it->owned)
+            delete it->buffer;
+        m_instanceBuffersLod.erase(it);
+    }
 }
 
 QSSGRhiParticleData &QSSGRhiContextPrivate::particleData(const QSSGRenderGraphObject *particlesOrModel)

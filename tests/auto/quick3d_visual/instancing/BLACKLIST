@@ -15,3 +15,9 @@ android
 android
 [lod:depth-sorted-everything-culled]
 android
+# lodTableSwitch and lodRangeUnset draw such culled instances from the same
+# per-model instance buffer.
+[lodTableSwitch]
+android
+[lodRangeUnset]
+android

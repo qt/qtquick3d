@@ -808,6 +808,7 @@ struct QSSGRhiInstanceBufferData
     QVector3D sortedCameraDirection;
     QVector3D cameraPosition;
     QByteArray lodData;
+    const QSSGRenderInstanceTable *table = nullptr;
     int serial = -1;
     bool owned = true;
     bool sorting = false;
@@ -1108,6 +1109,7 @@ public:
     void releaseInstanceBuffer(QSSGRenderInstanceTable *instanceTable);
 
     QSSGRhiInstanceBufferData &instanceBufferData(const QSSGRenderModel *model);
+    void releaseModelInstanceData(const QSSGRenderModel *model);
 
     QSSGRhiParticleData &particleData(const QSSGRenderGraphObject *particlesOrModel);
 

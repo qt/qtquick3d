@@ -14,6 +14,7 @@ Item {
     property real lodMin: -1
     property real lodMax: -1
     property bool depthSorting: false
+    property Model model: lodModel
 
     View3D {
         anchors.fill: parent
@@ -50,6 +51,7 @@ Item {
         }
 
         Model {
+            id: lodModel
             source: "#Cube"
             instancing: instanceList
             instancingLodMin: root.lodMin

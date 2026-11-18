@@ -3283,15 +3283,25 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         return instanceBuffer;
     auto *table = modelContext.model.instanceTable;
     bool usesLod = minThreshold >= 0 || maxThreshold >= 0;
+    // Drop the count of an earlier LOD range, or instanceCount() is invalid.
+    if (!usesLod)
+        modelContext.model.instanceLodCount = -1;
     QSSGRhiInstanceBufferData &instanceData(usesLod ? rhiCtxD->instanceBufferData(&modelContext.model) : rhiCtxD->instanceBufferData(table));
     quint32 instanceBufferSize = table->dataSize();
     // Create or resize the instance buffer ### if (instanceData.owned)
     bool sortingChanged = table->isDepthSortingEnabled() != instanceData.sorting;
     bool cameraDirectionChanged = !qFuzzyCompare(instanceData.sortedCameraDirection, cameraDirection);
     bool cameraPositionChanged = !qFuzzyCompare(instanceData.cameraPosition, cameraPosition);
-    bool updateInstanceBuffer = table->serial() != instanceData.serial || sortingChanged || (cameraDirectionChanged && table->isDepthSortingEnabled());
+    bool updateInstanceBuffer = table != instanceData.table
+            || table->serial() != instanceData.serial
+            || sortingChanged
+            || (cameraDirectionChanged && table->isDepthSortingEnabled());
     bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
     bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged) && usesLod;
+    // A range set again after it was unset, which dropped the count, while the copy kept the
+    // instances it was culled with.
+    if (usesLod && modelContext.model.instanceLodCount < 0)
+        updateForLod = true;
     if (sortingChanged && !table->isDepthSortingEnabled()) {
         instanceData.sortedData.clear();
         instanceData.sortData.clear();
@@ -3360,6 +3370,7 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         } else {
             qWarning() << "NO DATA IN INSTANCE TABLE";
         }
+        instanceData.table = table;
         instanceData.serial = table->serial();
         instanceData.cameraPosition = cameraPosition;
     }
