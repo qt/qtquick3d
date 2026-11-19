@@ -818,11 +818,11 @@ bool resolveResourceProperties(const QObject *owner, const QList<QSSGBaseTypePro
         const QVariant v = p.read(owner);
         if (!v.isValid())
             continue;
-        if (isTextureType(v.metaType())) {
+        if (prop.shaderDataType == QSSGRenderShaderValue::Texture) {
             QQuick3DTexture *tex = textureFromValue(v);
             QSSGRenderImage *ri = tex ? static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(tex)->spatialNode) : nullptr;
             prop.value = QVariant::fromValue(ri);
-        } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
+        } else if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer) {
             QQuick3DShaderStorageBuffer *buffer = v.value<QQuick3DShaderStorageBuffer *>();
             if (!buffer) {
                 prop.value = QVariant::fromValue(QSSGShaderBuffer());
@@ -835,7 +835,7 @@ bool resolveResourceProperties(const QObject *owner, const QList<QSSGBaseTypePro
             metadata.append("");
             prop.value = QVariant::fromValue(QSSGShaderBuffer(ri, {}, {}));
             allHaveNodes &= (ri != nullptr);
-        } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderImage *>()) {
+        } else if (prop.shaderDataType == QSSGRenderShaderValue::Image) {
             QQuick3DShaderImage *image = v.value<QQuick3DShaderImage *>();
             if (!image) {
                 prop.value = QVariant::fromValue(QSSGShaderImage());
@@ -872,13 +872,13 @@ void updateResourceProperties(const QObject *owner, const QList<QSSGBaseTypeProp
         const QVariant v = p.read(owner);
         if (!v.isValid())
             continue;
-        if (isTextureType(v.metaType())) {
+        if (prop.shaderDataType == QSSGRenderShaderValue::Texture) {
             QQuick3DTexture *tex = textureFromValue(v);
             QSSGRenderImage *ri = tex ? static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(tex)->spatialNode) : nullptr;
             prop.value = QVariant::fromValue(ri);
-        } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
+        } else if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer) {
             updateBufferProperty(v.value<QQuick3DShaderStorageBuffer *>(), prop);
-        } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderImage *>()) {
+        } else if (prop.shaderDataType == QSSGRenderShaderValue::Image) {
             updateImageProperty(v.value<QQuick3DShaderImage *>(), prop);
         } else {
             prop.value = v;
@@ -917,7 +917,9 @@ QQuick3DShaderResourceTracker::~QQuick3DShaderResourceTracker()
 /*
     Returns the ShaderImage or ShaderStorageBuffer the property refers to.
     isResourceProperty is set when the property is of one of those types,
-    even if it is null.
+    even if it is null. An untyped (QtObject or var) property is only a
+    resource while it holds one, matching what
+    QQuick3DPropertyChangedTracker extracts.
 */
 QQuick3DObject *QQuick3DShaderResourceTracker::resourceForProperty(const QObject *owner, const QMetaProperty &property,
                                                                    bool *isResourceProperty)
@@ -2315,6 +2317,13 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
             result = addTextureInputToUniforms(name, textureInput);
             if (addWatchers)
                 addPropertyWatcher(property, DirtyPropertyHint::Reference, textureInput);
+        } else if (auto *buffer = qobject_cast<QQuick3DShaderStorageBuffer *>(object)) {
+            // Watched by the owner's QQuick3DShaderResourceTracker, like the typed case.
+            result = UniformProperty(name, {}, QVariant::fromValue(buffer), QSSGRenderShaderValue::StorageBuffer,
+                                     propertyIndex);
+        } else if (auto *image = qobject_cast<QQuick3DShaderImage *>(object)) {
+            result = UniformProperty(name, {}, QVariant::fromValue(image), QSSGRenderShaderValue::Image,
+                                     propertyIndex);
         }
     }
 

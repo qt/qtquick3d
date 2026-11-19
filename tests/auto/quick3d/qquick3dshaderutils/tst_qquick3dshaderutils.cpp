@@ -10,6 +10,9 @@
 #include <QtQuick3D/private/qquick3dshaderutils_p.h>
 #include <QtQuick3D/private/qquick3dtexture_p.h>
 #include <QtQuick3D/private/qquick3dcubemaptexture_p.h>
+#include <QtQuick3D/private/qquick3dshaderimage_p.h>
+#include <QtQuick3D/private/qquick3dshaderstoragebuffer_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
 
 #ifdef QT_STATIC
@@ -99,6 +102,7 @@ private slots:
     void testTrackedReferenceReassigned();
     void sharedReferenceReassigned();
     void subclassTypedTextureProperty();
+    void untypedResourceProperties();
     void nullSubclassTypedTextureProperty();
     void nullTextureInputIsExposedAndWatched();
     void droppedEntryIsReinsertedInOrder();
@@ -409,6 +413,100 @@ TrackedOwner {
     QByteArrayList metadata;
     QSSGShaderUtils::resolveResourceProperties(owner.data(), resolved, metadata);
     QCOMPARE(resolved.first().value.metaType(), QMetaType::fromType<QSSGRenderImage *>());
+}
+
+void tst_QQuick3DShaderUtils::untypedResourceProperties()
+{
+    // An untyped (var or QtObject) property holding a texture, buffer or image is
+    // extracted with the type of the held object, and RenderPass and ComputePass
+    // resolve its value to the backend node by that type as well.
+    QQmlEngine engine;
+    QQuick3DSceneManager sceneManager;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+import QtQml
+import QtQuick3D
+import TrackerTest
+TrackedOwner {
+    property var varTexture: Texture { }
+    property QtObject objectTexture: Texture { }
+    property QtObject objectBuffer: ShaderStorageBuffer { size: 16 }
+    property QtObject objectImage: ShaderImage { width: 4; height: 4; format: ShaderImage.RGBA8 }
+})", QUrl());
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<TrackedOwner> owner(qobject_cast<TrackedOwner *>(component.create()));
+    QVERIFY(owner);
+    QQuick3DObjectPrivate::get(owner.data())->refSceneManager(sceneManager);
+
+    // Creates the backend node, as the scene manager would when syncing the object.
+    QList<QQuick3DObject *> objects;
+    const auto nodeFor = [&objects, &owner](const char *name) {
+        auto *object = qobject_cast<QQuick3DObject *>(owner->property(name).value<QObject *>());
+        auto *d = QQuick3DObjectPrivate::get(object);
+        d->spatialNode = QQuick3DObjectPrivate::updateSpatialNode(object, nullptr);
+        objects.append(object);
+        return d->spatialNode;
+    };
+    // This scene manager has no window attachment to hand the nodes to, so release
+    // them before the objects leave the scene.
+    const auto releaseNodes = qScopeGuard([&objects] {
+        for (QQuick3DObject *object : std::as_const(objects)) {
+            auto *d = QQuick3DObjectPrivate::get(object);
+            delete d->spatialNode;
+            d->spatialNode = nullptr;
+        }
+    });
+    auto *varTextureNode = nodeFor("varTexture");
+    auto *objectTextureNode = nodeFor("objectTexture");
+    auto *bufferNode = nodeFor("objectBuffer");
+    auto *imageNode = nodeFor("objectImage");
+    QVERIFY(varTextureNode && objectTextureNode && bufferNode && imageNode);
+
+    QList<QSSGBaseTypeProperty> properties;
+    for (const auto &property : owner->extractProperties())
+        properties.append(property);
+    const auto find = [&properties](QByteArrayView name) -> const QSSGBaseTypeProperty * {
+        for (const auto &property : std::as_const(properties)) {
+            if (property.name == name)
+                return &property;
+        }
+        return nullptr;
+    };
+    QCOMPARE(properties.size(), 4);
+    QCOMPARE(find("varTexture")->shaderDataType, QSSGRenderShaderValue::Texture);
+    QCOMPARE(find("objectTexture")->shaderDataType, QSSGRenderShaderValue::Texture);
+    QCOMPARE(find("objectBuffer")->shaderDataType, QSSGRenderShaderValue::StorageBuffer);
+    QCOMPARE(find("objectImage")->shaderDataType, QSSGRenderShaderValue::Image);
+
+    const auto verifyResolved = [&] {
+        QCOMPARE(find("varTexture")->value.value<QSSGRenderImage *>(), varTextureNode);
+        QCOMPARE(find("objectTexture")->value.value<QSSGRenderImage *>(), objectTextureNode);
+        QCOMPARE(find("objectBuffer")->value.value<QSSGShaderBuffer>().buffer, bufferNode);
+        QCOMPARE(find("objectImage")->value.value<QSSGShaderImage>().image, imageNode);
+    };
+
+    QByteArrayList metadata;
+    QVERIFY(QSSGShaderUtils::resolveResourceProperties(owner.data(), properties, metadata));
+    verifyResolved();
+    if (QTest::currentTestFailed())
+        return;
+
+    // Clear the resolved nodes, keeping the rest of each value, and resolve them again.
+    for (auto &property : properties) {
+        if (property.shaderDataType == QSSGRenderShaderValue::Texture) {
+            property.value = QVariant::fromValue<QSSGRenderImage *>(nullptr);
+        } else if (property.shaderDataType == QSSGRenderShaderValue::StorageBuffer) {
+            auto buffer = property.value.value<QSSGShaderBuffer>();
+            buffer.buffer = nullptr;
+            property.value = QVariant::fromValue(buffer);
+        } else if (property.shaderDataType == QSSGRenderShaderValue::Image) {
+            auto image = property.value.value<QSSGShaderImage>();
+            image.image = nullptr;
+            property.value = QVariant::fromValue(image);
+        }
+    }
+    QSSGShaderUtils::updateResourceProperties(owner.data(), properties);
+    verifyResolved();
 }
 
 void tst_QQuick3DShaderUtils::nullSubclassTypedTextureProperty()
