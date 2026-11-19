@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
 #version 440
+#extension GL_GOOGLE_include_directive : enable
 layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec3 localPos;
 
@@ -23,38 +24,7 @@ layout(std140, binding = 2) uniform buf2 {
 // total) so the caller can additively blend slices into an accumulator and
 // normalize once.
 
-const float PI = 3.14159265359;
-
-float radicalInverseVdC(uint bits)
-{
-    bits = (bits << 16u) | (bits >> 16u);
-    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
-    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
-    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
-    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
-    return float(bits) * 2.3283064365386963e-10;
-}
-
-vec2 hammersley(uint i, uint N)
-{
-    return vec2(float(i) / float(N), radicalInverseVdC(i));
-}
-
-vec3 importanceSampleGGX(vec2 xi, float a)
-{
-    float phi = 2.0 * PI * xi.x;
-    float cosTheta = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
-    float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-    return vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
-}
-
-float distributionGGX(float nDotH, float a)
-{
-    float a2 = a * a;
-    float nDotH2 = nDotH * nDotH;
-    float denom = nDotH2 * (a2 - 1.0) + 1.0;
-    return a2 / (PI * denom * denom);
-}
+#include "iblsampling.glsllib"
 
 void main()
 {

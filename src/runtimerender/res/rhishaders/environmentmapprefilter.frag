@@ -1,4 +1,5 @@
 #version 440
+#extension GL_GOOGLE_include_directive : enable
 
 #ifndef QSSG_ENABLE_RGBE_LIGHT_PROBE
 #define QSSG_ENABLE_RGBE_LIGHT_PROBE 0
@@ -19,7 +20,7 @@ layout(std140, binding = 2) uniform buf2 {
 const int DistributionLambertian = 0;
 const int DistributionGGX = 1;
 
-const float M_PI = 3.14159265359;
+#include "iblsampling.glsllib"
 
 #if QSSG_ENABLE_RGBE_LIGHT_PROBE
 vec4 decodeRGBE(in vec4 rgbe)
@@ -35,21 +36,6 @@ vec4 encodeRGBE(in vec4 rgba)
     return vec4(rgba.rgb / pow(2.0, maxExp), (maxExp + 128.0) / 255.0);
 }
 #endif
-
-float radicalInverse_VdC(uint bits)
-{
-    bits = (bits << 16u) | (bits >> 16u);
-    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
-    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
-    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
-    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
-    return float(bits) * 2.3283064365386963e-10; // / 0x100000000
-}
-// ----------------------------------------------------------------------------
-vec2 hammersley(uint i, uint N)
-{
-    return vec2(float(i) / float(N), radicalInverse_VdC(i));
-}
 
 mat3 generateTBN(vec3 normal)
 {
@@ -71,56 +57,14 @@ mat3 generateTBN(vec3 normal)
     return mat3(tangent, bitangent, normal);
 }
 
-struct DistributionSample
+// Cosine weighted hemisphere sampling
+// http://www.pbr-book.org/3ed-2018/Monte_Carlo_Integration/2D_Sampling_with_Multidimensional_Transformations.html#Cosine-WeightedHemisphereSampling
+vec3 sampleLambertian(vec2 xi)
 {
-    float pdf;
-    float cosTheta;
-    float sinTheta;
-    float phi;
-};
-
-float D_GGX(float NdotH, float roughness) {
-    float a = NdotH * roughness;
-    float k = roughness / (1.0 - NdotH * NdotH + a * a);
-    return k * k * (1.0 / M_PI);
-}
-
-float saturate(float v)
-{
-    return clamp(v, 0.0f, 1.0f);
-}
-
-DistributionSample GGX(vec2 xi, float roughness)
-{
-    DistributionSample ggx;
-
-    // evaluate sampling equations
-    float alpha = roughness * roughness;
-    ggx.cosTheta = saturate(sqrt((1.0 - xi.y) / (1.0 + (alpha * alpha - 1.0) * xi.y)));
-    ggx.sinTheta = sqrt(1.0 - ggx.cosTheta * ggx.cosTheta);
-    ggx.phi = 2.0 * M_PI * xi.x;
-
-    // evaluate GGX pdf (for half vector)
-    ggx.pdf = D_GGX(ggx.cosTheta, alpha);
-
-    ggx.pdf /= 4.0;
-
-    return ggx;
-}
-
-DistributionSample Lambertian(vec2 xi)
-{
-    DistributionSample lambertian;
-
-    // Cosine weighted hemisphere sampling
-    // http://www.pbr-book.org/3ed-2018/Monte_Carlo_Integration/2D_Sampling_with_Multidimensional_Transformations.html#Cosine-WeightedHemisphereSampling
-    lambertian.cosTheta = sqrt(1.0 - xi.y);
-    lambertian.sinTheta = sqrt(xi.y);
-    lambertian.phi = 2.0 * M_PI * xi.x;
-
-    lambertian.pdf = lambertian.cosTheta / M_PI;
-
-    return lambertian;
+    float cosTheta = sqrt(1.0 - xi.y);
+    float sinTheta = sqrt(xi.y);
+    float phi = 2.0 * PI * xi.x;
+    return vec3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
 }
 
 vec4 getImportanceSample(int sampleIndex, vec3 N, float roughness)
@@ -128,29 +72,27 @@ vec4 getImportanceSample(int sampleIndex, vec3 N, float roughness)
     // generate a quasi monte carlo point in the unit square [0.1)^2
     vec2 xi = hammersley(sampleIndex, ubuf2.sampleCount);
 
-    DistributionSample importanceSample;
-
     // generate the points on the hemisphere with a fitting mapping for
     // the distribution (e.g. lambertian uses a cosine importance)
+    vec3 localSpaceDirection;
+    float pdf;
     if (ubuf2.distribution == DistributionLambertian) {
-        importanceSample = Lambertian(xi);
-    } else if (ubuf2.distribution == DistributionGGX) {
+        localSpaceDirection = sampleLambertian(xi);
+        pdf = localSpaceDirection.z / PI;
+    } else {
         // Trowbridge-Reitz / GGX microfacet model (Walter et al)
         // https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.html
-        importanceSample = GGX(xi, roughness);
+        float alpha = roughness * roughness;
+        localSpaceDirection = importanceSampleGGX(xi, alpha);
+        pdf = distributionGGX(localSpaceDirection.z, alpha) / 4.0;
     }
 
     // transform the hemisphere sample to the normal coordinate frame
     // i.e. rotate the hemisphere to the normal direction
-    vec3 localSpaceDirection = normalize(vec3(
-        importanceSample.sinTheta * cos(importanceSample.phi),
-        importanceSample.sinTheta * sin(importanceSample.phi),
-        importanceSample.cosTheta
-    ));
     mat3 TBN = generateTBN(N);
-    vec3 direction = TBN * localSpaceDirection;
+    vec3 direction = TBN * normalize(localSpaceDirection);
 
-    return vec4(direction, importanceSample.pdf);
+    return vec4(direction, pdf);
 }
 
 float computeLod(float pdf)
