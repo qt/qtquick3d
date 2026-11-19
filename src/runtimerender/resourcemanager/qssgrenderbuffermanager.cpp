@@ -776,14 +776,6 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
     }
     envCubeMap->deleteLater();
 
-    // Create a renderbuffer the size of a the cubeMap face
-    QRhiRenderBuffer *envMapRenderBuffer = rhi->newRenderBuffer(QRhiRenderBuffer::Color, environmentMapSize);
-    if (!envMapRenderBuffer->create()) {
-        qWarning("Failed to create Environment Map Render Buffer");
-        return false;
-    }
-    envMapRenderBuffer->deleteLater();
-
     const QByteArray rtName = debugObjectName.toLatin1();
 
     // Setup the 6 render targets for each cube face
@@ -966,29 +958,24 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
     }
 
     // Phase 2: Generate the pre-filtered environment cubemap
-    cb->debugMarkBegin("Pre-filtered Environment Cubemap Generation");
-    Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderPass);
-    Q_TRACE(QSSG_renderPass_entry, QStringLiteral("Pre-filtered Environment Cubemap Generation"));
     QRhiTexture *preFilteredEnvCubeMap = rhi->newTexture(cubeTextureFormat, environmentMapSize, 1, QRhiTexture::RenderTarget | QRhiTexture::CubeMap| QRhiTexture::MipMapped);
-    if (!preFilteredEnvCubeMap->create())
+    if (!preFilteredEnvCubeMap->create()) {
         qWarning("Failed to create Pre-filtered Environment Cube Map");
+        delete preFilteredEnvCubeMap;
+        return false;
+    }
     preFilteredEnvCubeMap->setName(rtName);
     // The texture is created with QRhiTexture::MipMapped, so the graphics API
     // allocates the full mip chain even though only the first few levels are
     // prefiltered below.
     const int fullMipCount = rhi->mipLevelsForSize(environmentMapSize);
     const int mipmapCount = qMin(fullMipCount, 6);  // don't create more than 6 mip levels
-    QMap<int, QSize> mipLevelSizes;
-    QMap<int, QVarLengthArray<QRhiTextureRenderTarget *, 6>> renderTargetsMap;
+    QVarLengthArray<std::array<QRhiTextureRenderTarget *, 6>, 16> renderTargetsMap(fullMipCount);
     QRhiRenderPassDescriptor *renderPassDescriptorPhase2 = nullptr;
 
-    // Create a renderbuffer for each mip level
-    for (int mipLevel = 0; mipLevel < mipmapCount; ++mipLevel) {
-        const QSize levelSize = QSize(environmentMapSize.width() * std::pow(0.5, mipLevel),
-                                      environmentMapSize.height() * std::pow(0.5, mipLevel));
-        mipLevelSizes.insert(mipLevel, levelSize);
-        // Setup Render targets (6 * mipmapCount)
-        QVarLengthArray<QRhiTextureRenderTarget *, 6> renderTargets;
+    // Every level needs a render target: the prefiltered levels are rendered
+    // to, and the ones past mipmapCount are cleared below.
+    for (int mipLevel = 0; mipLevel < fullMipCount; ++mipLevel) {
         for (const auto face : QSSGRenderTextureCubeFaces) {
             QRhiColorAttachment att(preFilteredEnvCubeMap);
             att.setLayer(quint8(face));
@@ -999,16 +986,19 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
             renderTarget->setName(rtName + QByteArrayLiteral(" env prefilter mip/face: ")
                                   + QByteArray::number(mipLevel) + QByteArrayLiteral("/") + QSSGBaseTypeHelpers::displayName(face));
             renderTarget->setDescription(rtDesc);
-            if (!renderPassDescriptorPhase2)
+            if (!renderPassDescriptorPhase2) {
                 renderPassDescriptorPhase2 = renderTarget->newCompatibleRenderPassDescriptor();
+                renderPassDescriptorPhase2->deleteLater();
+            }
             renderTarget->setRenderPassDescriptor(renderPassDescriptorPhase2);
-            if (!renderTarget->create())
-                qWarning("Failed to build prefilter env map render target");
             renderTarget->deleteLater();
-            renderTargets << renderTarget;
+            if (!renderTarget->create()) {
+                qWarning("Failed to build prefilter env map render target");
+                preFilteredEnvCubeMap->deleteLater();
+                return false;
+            }
+            renderTargetsMap[mipLevel][quint8(face)] = renderTarget;
         }
-        renderTargetsMap.insert(mipLevel, renderTargets);
-        renderPassDescriptorPhase2->deleteLater();
     }
 
     // Load the prefilter shader stages
@@ -1073,11 +1063,13 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
         qWarning("failed to create pre-filter env map pipeline state");
         delete prefilterPipeline;
         preFilteredEnvCubeMap->deleteLater();
-        cb->debugMarkEnd();
-        Q_TRACE(QSSG_renderPass_exit);
         return false;
     }
     prefilterPipeline->deleteLater();
+
+    cb->debugMarkBegin("Pre-filtered Environment Cubemap Generation");
+    Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderPass);
+    Q_TRACE(QSSG_renderPass_entry, QStringLiteral("Pre-filtered Environment Cubemap Generation"));
 
     // Uniform Data
     // set the roughness uniform buffer data
@@ -1102,13 +1094,15 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
 
     // Render
     for (int mipLevel = 0; mipLevel < mipmapCount; ++mipLevel) {
+        const QSize levelSize(qMax(1, environmentMapSize.width() >> mipLevel), qMax(1, environmentMapSize.height() >> mipLevel));
         for (const auto face : QSSGRenderTextureCubeFaces) {
-            cb->beginPass(renderTargetsMap[mipLevel][quint8(face)], QColor(0, 0, 0, 1), { 1.0f, 0 }, nullptr, context->commonPassFlags());
-            QSSGRHICTX_STAT(context, beginRenderPass(renderTargetsMap[mipLevel][quint8(face)]));
+            QRhiTextureRenderTarget *renderTarget = renderTargetsMap[mipLevel][quint8(face)];
+            cb->beginPass(renderTarget, QColor(0, 0, 0, 1), { 1.0f, 0 }, nullptr, context->commonPassFlags());
+            QSSGRHICTX_STAT(context, beginRenderPass(renderTarget));
             Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderPass);
             cb->setGraphicsPipeline(prefilterPipeline);
             cb->setVertexInput(0, 1, &vbufBinding);
-            cb->setViewport(QRhiViewport(0, 0, mipLevelSizes[mipLevel].width(), mipLevelSizes[mipLevel].height()));
+            cb->setViewport(QRhiViewport(0, 0, levelSize.width(), levelSize.height()));
             QVector<QPair<int, quint32>> dynamicOffsets = {
                 { 0, quint32(ubufElementSize * quint8(face)) },
                 { 2, quint32(ubufPrefilterElementSize * mipLevel) }
@@ -1132,20 +1126,7 @@ bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
     // resource is used, even when the shader never samples those levels.
     for (int mipLevel = mipmapCount; mipLevel < fullMipCount; ++mipLevel) {
         for (const auto face : QSSGRenderTextureCubeFaces) {
-            QRhiColorAttachment att(preFilteredEnvCubeMap);
-            att.setLayer(quint8(face));
-            att.setLevel(mipLevel);
-            QRhiTextureRenderTargetDescription rtDesc;
-            rtDesc.setColorAttachments({att});
-            auto renderTarget = rhi->newTextureRenderTarget(rtDesc);
-            renderTarget->setDescription(rtDesc);
-            renderTarget->setRenderPassDescriptor(renderPassDescriptorPhase2);
-            if (!renderTarget->create()) {
-                qWarning("Failed to build prefilter env map render target for unused mip level");
-                delete renderTarget;
-                continue;
-            }
-            renderTarget->deleteLater();
+            QRhiTextureRenderTarget *renderTarget = renderTargetsMap[mipLevel][quint8(face)];
             cb->beginPass(renderTarget, QColor(0, 0, 0, 1), { 1.0f, 0 }, nullptr, context->commonPassFlags());
             QSSGRHICTX_STAT(context, beginRenderPass(renderTarget));
             cb->endPass();
