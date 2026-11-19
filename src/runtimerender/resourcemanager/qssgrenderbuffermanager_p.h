@@ -38,6 +38,7 @@ QT_BEGIN_NAMESPACE
 struct QSSGRenderMesh;
 struct QSSGLoadedTexture;
 class QSSGRhiContext;
+class QSSGShaderCache;
 class QSSGMeshBVH;
 class QSGTexture;
 class QSSGRenderGeometry;
@@ -175,6 +176,11 @@ public:
     void registerExtensionResult(const QSSGRenderExtension &extensions, QRhiBuffer *buffer);
 
     static QRhiTexture::Format toRhiFormat(const QSSGRenderTextureFormat format);
+    static bool createEnvironmentMap(QSSGRhiContext *context,
+                                     QSSGShaderCache *shaderCache,
+                                     const QSSGLoadedTexture *inImage,
+                                     QSSGRenderImageTexture *outTexture,
+                                     const QString &debugObjectName);
 
     static void registerMeshData(const QString &assetId, const QVector<QSSGMesh::Mesh> &meshData);
     static void unregisterMeshData(const QString &assetId);

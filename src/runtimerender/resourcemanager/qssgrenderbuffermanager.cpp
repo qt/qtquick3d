@@ -709,6 +709,15 @@ static const float cube[] = {
 
 bool QSSGBufferManager::createEnvironmentMap(const QSSGLoadedTexture *inImage, QSSGRenderImageTexture *outTexture, const QString &debugObjectName)
 {
+    return createEnvironmentMap(m_contextInterface->rhiContext().get(), m_contextInterface->shaderCache().get(), inImage, outTexture, debugObjectName);
+}
+
+bool QSSGBufferManager::createEnvironmentMap(QSSGRhiContext *context,
+                                             QSSGShaderCache *shaderCache,
+                                             const QSSGLoadedTexture *inImage,
+                                             QSSGRenderImageTexture *outTexture,
+                                             const QString &debugObjectName)
+{
     // The objective of this method is to take the equirectangular texture
     // provided by inImage and create a cubeMap that contains both pre-filtered
     // specular environment maps, as well as a irradiance map for diffuse
@@ -733,7 +742,6 @@ bool QSSGBufferManager::createEnvironmentMap(const QSSGLoadedTexture *inImage, Q
     // It would be better if we could use a separate cubemap for irradiance, but
     // right now there is a 1:1 association between texture sources on the front-
     // end and backend.
-    const auto &context = m_contextInterface->rhiContext();
     auto *rhi = context->rhi();
     // Right now minimum face size needs to be 512x512 to be able to have 6 reasonably sized mips
     int suggestedSize = inImage->height * 0.5f;
@@ -830,7 +838,6 @@ bool QSSGBufferManager::createEnvironmentMap(const QSSGLoadedTexture *inImage, Q
     QRhiSampler *sampler = context->sampler(samplerDesc);
 
     // Load shader and setup render pipeline
-    const auto &shaderCache = m_contextInterface->shaderCache();
     const auto &envMapShaderStages = shaderCache->getBuiltInRhiShaders().getRhiEnvironmentmapShader();
 
     // Vertex Buffer - Just a single cube that will be viewed from inside
