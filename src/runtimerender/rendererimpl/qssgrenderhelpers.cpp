@@ -560,10 +560,13 @@ static void setupCubeShadowCameras(const QSSGLayerRenderData &inData,
     */
 }
 
-static int setupInstancing(QSSGSubsetRenderable *renderable, QSSGRhiGraphicsPipelineState *ps, QSSGRhiContext *rhiCtx, const QVector3D &cameraDirection, const QVector3D &cameraPosition)
+static int setupInstancing(QSSGSubsetRenderable *renderable, QSSGRhiGraphicsPipelineState *ps, QSSGRhiContext *rhiCtx,
+                           const QSSGLayerRenderData &inData, const QVector3D &cameraDirection, const QVector3D &cameraPosition)
 {
     // TODO: non-static so it can be used from QSSGCustomMaterialSystem::rhiPrepareRenderable()?
-    const bool instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, renderable, cameraDirection, cameraPosition, renderable->instancingLodMin, renderable->instancingLodMax);
+    const bool instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, renderable, cameraDirection, cameraPosition,
+                                                                   renderable->instancingLodMin, renderable->instancingLodMax,
+                                                                   inData);
     int instanceBufferBinding = 0;
     if (instancing) {
         auto &ia = QSSGRhiInputAssemblerStatePrivate::get(*ps);
@@ -829,7 +832,7 @@ static void rhiPrepareResourcesForShadowMap(QSSGRhiContext *rhiCtx,
             auto &ia = QSSGRhiInputAssemblerStatePrivate::get(*ps);
             ia = subsetRenderable.subset.rhi.ia;
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
 
@@ -1078,7 +1081,7 @@ void rhiPrepareRenderableImp(QSSGRhiContext *rhiCtx,
                 cameraDirection = QSSGRenderNode::getScalingCorrectDirection(camGlobalTranform);
                 cameraPosition = QSSGRenderNode::getGlobalPos(camGlobalTranform);
             }
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, cameraDirection, cameraPosition);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             bindings.addUniformBuffer(0, RENDERER_VISIBILITY_ALL, dcd.ubuf, 0, shaderPipeline->ub0Size());
@@ -2542,7 +2545,7 @@ bool RenderHelpers::rhiPrepareDepthPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -2829,7 +2832,7 @@ bool RenderHelpers::rhiPrepareNormalPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -3096,7 +3099,7 @@ qsizetype RenderHelpers::rhiPrepareOverrideMaterialUserPass(QSSGRhiContext *rhiC
         ia = subsetRenderable.subset.rhi.ia;
 
         const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-        int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+        int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
         QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
         QSSGRhiShaderResourceBindingList bindings;
@@ -3326,7 +3329,7 @@ qsizetype RenderHelpers::rhiPrepareOriginalMaterialUserPass(QSSGRhiContext *rhiC
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -3680,7 +3683,7 @@ qsizetype RenderHelpers::rhiPrepareAugmentedUserPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, cameraDatas[0].direction, cameraDatas[0].position);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -4211,7 +4214,7 @@ void RenderHelpers::rhiPrepareMotionVectorRenderable(QSSGRhiContext *rhiCtx,
     const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
     QVector3D cameraDirection = cameraDatas[0].direction;
     QVector3D cameraPosition = cameraDatas[0].position;
-    int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, cameraDirection, cameraPosition);
+    int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition);
     QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
     QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(*ps, shaderPipeline.get());
 

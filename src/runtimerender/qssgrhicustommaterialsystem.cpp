@@ -265,10 +265,12 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
         bool instancing = false;
         if (!alteredCamera) {
             const QSSGRenderCameraDataList &cameraDatas(*layerData.renderedCameraData);
-            instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, cameraDatas[0].direction, cameraDatas[0].position, renderable.instancingLodMin, renderable.instancingLodMax);
+            instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, cameraDatas[0].direction, cameraDatas[0].position,
+                                                                renderable.instancingLodMin, renderable.instancingLodMax, layerData);
         } else {
             const auto &altCamTransform = layerData.getGlobalTransform(*alteredCamera);
-            instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, QSSGRenderNode::getScalingCorrectDirection(altCamTransform), QSSGRenderNode::getGlobalPos(altCamTransform), renderable.instancingLodMin, renderable.instancingLodMax);
+            instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, QSSGRenderNode::getScalingCorrectDirection(altCamTransform), QSSGRenderNode::getGlobalPos(altCamTransform),
+                                                                renderable.instancingLodMin, renderable.instancingLodMax, layerData);
         }
 
         ps->samples = samples;

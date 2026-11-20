@@ -3283,6 +3283,24 @@ static QSpan<QSSGRenderInstanceTableEntry> instanceEntries(QByteArray &data)
              data.size() / qsizetype(sizeof(QSSGRenderInstanceTableEntry)) };
 }
 
+// Where the origin of the model is drawn for an instance, in world space. Instances are drawn at
+//
+//   globalInstanceTransform * tableEntry[i] * localInstanceTransform * vertex
+//
+// The local translation is zero unless the model has an instanceRoot. A skinned model is drawn
+// without the local transform, as its joints place the vertices, so with an instanceRoot it is
+// drawn off this position by the local translation.
+static QVector3D instanceWorldPosition(const QSSGRenderInstanceTableEntry &instance,
+                                       const QMatrix4x4 &globalInstanceTransform,
+                                       const QVector3D &localInstanceTranslation)
+{
+    const QVector3D tablePosition(instance.row0.w(), instance.row1.w(), instance.row2.w());
+    const QVector3D entryTranslation(QVector3D::dotProduct(instance.row0.toVector3D(), localInstanceTranslation),
+                                     QVector3D::dotProduct(instance.row1.toVector3D(), localInstanceTranslation),
+                                     QVector3D::dotProduct(instance.row2.toVector3D(), localInstanceTranslation));
+    return globalInstanceTransform.map(tablePosition + entryTranslation);
+}
+
 static void sortInstances(QSpan<QSSGRenderInstanceTableEntry> sortedInstances, QList<QSSGRhiSortData> &sortData,
                           QSpan<const QSSGRenderInstanceTableEntry> instances, const QVector3D &cameraDirection)
 {
@@ -3305,20 +3323,25 @@ static void sortInstances(QSpan<QSSGRenderInstanceTableEntry> sortedInstances, Q
         sortedInstances[i] = instances[sortData[i].indexOrOffset];
 }
 
+// Keeps the instances whose distance from the camera to where they are drawn is in
+// [minThreshold, maxThreshold); a negative threshold is no limit.
 static int cullLodInstances(QSpan<QSSGRenderInstanceTableEntry> lodInstances,
                             QSpan<const QSSGRenderInstanceTableEntry> instances,
+                            const QMatrix4x4 &globalInstanceTransform,
+                            const QVector3D &localInstanceTranslation,
                             const QVector3D &cameraPosition, float minThreshold, float maxThreshold)
 {
     const qsizetype count = qMin(instances.size(), lodInstances.size());
+    // A negative threshold is unset, so it must not be squared.
+    const float minDistanceSq = minThreshold >= 0.0f ? minThreshold * minThreshold : 0.0f;
+    const float maxDistanceSq = maxThreshold >= 0.0f ? maxThreshold * maxThreshold : std::numeric_limits<float>::infinity();
 
     int realSize = 0;
     for (qsizetype i = 0; i < count; ++i) {
         const QSSGRenderInstanceTableEntry &instance = instances[i];
-        const float x = cameraPosition.x() - instance.row0.w();
-        const float y = cameraPosition.y() - instance.row1.w();
-        const float z = cameraPosition.z() - instance.row2.w();
-        const float distanceSq = x * x + y * y + z * z;
-        if (distanceSq >= minThreshold * minThreshold && (maxThreshold < 0 || distanceSq < maxThreshold * maxThreshold))
+        const QVector3D position = instanceWorldPosition(instance, globalInstanceTransform, localInstanceTranslation);
+        const float distanceSq = (cameraPosition - position).lengthSquared();
+        if (distanceSq >= minDistanceSq && distanceSq < maxDistanceSq)
             lodInstances[realSize++] = instance;
     }
 
@@ -3330,7 +3353,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
                                             const QVector3D &cameraDirection,
                                             const QVector3D &cameraPosition,
                                             float minThreshold,
-                                            float maxThreshold)
+                                            float maxThreshold,
+                                            const QSSGLayerRenderData &layerData)
 {
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
     auto &modelContext = renderable->modelContext;
@@ -3338,6 +3362,7 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     const QMatrix4x4 &renderableGlobalTransform = renderable->modelContext.globalTransform;
     if (!modelContext.model.instancing() || instanceBuffer)
         return instanceBuffer;
+    const InstanceTransforms instanceTransforms = layerData.getInstanceTransforms(modelContext.model);
     auto *table = modelContext.model.instanceTable;
     bool usesLod = minThreshold >= 0 || maxThreshold >= 0;
     // Drop the count of an earlier LOD range, or instanceCount() is invalid.
@@ -3354,7 +3379,13 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
             || sortingChanged
             || (cameraDirectionChanged && table->isDepthSortingEnabled());
     bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
-    bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged) && usesLod;
+    const QMatrix4x4 &globalInstanceTransform = instanceTransforms.global;
+    // Where the origin of the model is within each instance, see instanceWorldPosition().
+    const QVector3D localInstanceTranslation = instanceTransforms.local.column(3).toVector3D();
+    // The distances change when the model or its parent moves while the camera stands still.
+    bool transformChanged = instanceData.globalInstanceTransform != globalInstanceTransform
+            || instanceData.localInstanceTranslation != localInstanceTranslation;
+    bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged || transformChanged) && usesLod;
     // A range set again after it was unset, which dropped the count, while the copy kept the
     // instances it was culled with.
     if (usesLod && modelContext.model.instanceLodCount < 0)
@@ -3407,6 +3438,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
                 instanceData.lodData.resize(table->dataSize());
                 modelContext.model.instanceLodCount = cullLodInstances(instanceEntries(instanceData.lodData),
                                                                       instances,
+                                                                      globalInstanceTransform,
+                                                                      localInstanceTranslation,
                                                                       cameraPosition,
                                                                       minThreshold,
                                                                       maxThreshold);
@@ -3430,6 +3463,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         instanceData.table = table;
         instanceData.serial = table->serial();
         instanceData.cameraPosition = cameraPosition;
+        instanceData.globalInstanceTransform = globalInstanceTransform;
+        instanceData.localInstanceTranslation = localInstanceTranslation;
     }
     instanceBuffer = instanceData.buffer;
     return instanceBuffer;

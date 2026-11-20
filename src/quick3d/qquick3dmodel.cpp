@@ -516,9 +516,12 @@ QQuick3DBakedLightmap *QQuick3DModel::bakedLightmap() const
 
 /*!
     \qmlproperty real Model::instancingLodMin
+    \since 6.5
+    \default -1.0
 
-    Defines the minimum distance from camera that an instance of this model is shown.
-    Used for a level of detail implementation.
+    Defines the minimum distance from the camera at which an instance of this
+    model is shown, in world space. Instances closer than this are not drawn.
+    A negative value, the default, sets no minimum.
 */
 float QQuick3DModel::instancingLodMin() const
 {
@@ -527,9 +530,12 @@ float QQuick3DModel::instancingLodMin() const
 
 /*!
     \qmlproperty real Model::instancingLodMax
+    \since 6.5
+    \default -1.0
 
-    Defines the maximum distance from camera that an instance of this model is shown.
-    Used for a level of detail implementation.
+    Defines the maximum distance from the camera at which an instance of this
+    model is shown, in world space. Instances at this distance or farther are
+    not drawn. A negative value, the default, sets no maximum.
 */
 float QQuick3DModel::instancingLodMax() const
 {

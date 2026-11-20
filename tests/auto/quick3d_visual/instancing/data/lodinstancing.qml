@@ -15,6 +15,9 @@ Item {
     property real lodMax: -1
     property bool depthSorting: false
     property Model model: lodModel
+    property vector3d modelOffset: Qt.vector3d(0, 0, 0)
+    property vector3d modelPosition: Qt.vector3d(0, 0, 0)
+    property bool modelIsInstanceRoot: false
 
     View3D {
         anchors.fill: parent
@@ -50,15 +53,23 @@ Item {
             ]
         }
 
-        Model {
-            id: lodModel
-            source: "#Cube"
-            instancing: instanceList
-            instancingLodMin: root.lodMin
-            instancingLodMax: root.lodMax
-            materials: PrincipledMaterial {
-                baseColor: "white"
-                lighting: PrincipledMaterial.NoLighting
+        Node {
+            position: root.modelOffset
+
+            Model {
+                id: lodModel
+                position: root.modelPosition
+                // With an instance root the position of the model is applied within
+                // each instance, after it, so it is also scaled by the instance.
+                instanceRoot: root.modelIsInstanceRoot ? lodModel : null
+                source: "#Cube"
+                instancing: instanceList
+                instancingLodMin: root.lodMin
+                instancingLodMax: root.lodMax
+                materials: PrincipledMaterial {
+                    baseColor: "white"
+                    lighting: PrincipledMaterial.NoLighting
+                }
             }
         }
     }

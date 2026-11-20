@@ -21,3 +21,31 @@ android
 android
 [lodRangeUnset]
 android
+# The rows of lod that place the instances farther away, and lodMovedModel,
+# cull the same way.
+[lod:unsorted-moved-nearest-only]
+android
+[lod:unsorted-moved-middle-only]
+android
+[lod:unsorted-moved-farthest-only]
+android
+[lod:unsorted-instance-root-nearest-only]
+android
+[lod:unsorted-instance-root-middle-only]
+android
+[lod:unsorted-instance-root-farthest-only]
+android
+[lod:depth-sorted-moved-nearest-only]
+android
+[lod:depth-sorted-moved-middle-only]
+android
+[lod:depth-sorted-moved-farthest-only]
+android
+[lod:depth-sorted-instance-root-nearest-only]
+android
+[lod:depth-sorted-instance-root-middle-only]
+android
+[lod:depth-sorted-instance-root-farthest-only]
+android
+[lodMovedModel]
+android

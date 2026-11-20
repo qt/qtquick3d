@@ -22,6 +22,7 @@ private slots:
     void initTestCase() override;
     void lod_data();
     void lod();
+    void lodMovedModel();
     void lodTableSwitch();
     void lodRelease();
     void lodRangeUnset();
@@ -41,6 +42,22 @@ static const qreal NearPos = 0.2;
 static const qreal MidPos = 0.5;
 static const qreal FarPos = 0.8;
 
+// Where the instanced model of lodinstancing.qml is.
+enum class Placement {
+    Untransformed,
+    MovedParent, // in a parent moved 300 units away from the camera
+    InstanceRoot, // its own instance root, moved 600 units, which the instance scale of 0.5 halves
+};
+
+static void setPlacement(QQuickItem *root, Placement placement)
+{
+    const bool moved = placement == Placement::MovedParent;
+    const bool instanceRoot = placement == Placement::InstanceRoot;
+    QVERIFY(root->setProperty("modelOffset", moved ? QVector3D(0, 0, -300) : QVector3D()));
+    QVERIFY(root->setProperty("modelPosition", instanceRoot ? QVector3D(0, 0, -600) : QVector3D()));
+    QVERIFY(root->setProperty("modelIsInstanceRoot", instanceRoot));
+}
+
 void tst_Instancing::lod_data()
 {
     QTest::addColumn<bool>("depthSorting");
@@ -49,18 +66,30 @@ void tst_Instancing::lod_data()
     QTest::addColumn<bool>("nearVisible");
     QTest::addColumn<bool>("midVisible");
     QTest::addColumn<bool>("farVisible");
+    QTest::addColumn<Placement>("placement");
 
     // The instances are 612, 900 and 1206 units away from the camera. Keep the
     // tags free of whitespace: re-running a single row means passing
     // "lod:<tag>" on the command line, and on Android that argument is split on
     // whitespace again on the way to the device.
+    const Placement untransformed = Placement::Untransformed;
     for (bool depthSorting : { false, true }) {
         const QByteArray tag = depthSorting ? QByteArrayLiteral("depth-sorted-") : QByteArrayLiteral("unsorted-");
-        QTest::newRow(tag + "no-culling") << depthSorting << qreal(0) << qreal(-1) << true << true << true;
-        QTest::newRow(tag + "nearest-only") << depthSorting << qreal(0) << qreal(750) << true << false << false;
-        QTest::newRow(tag + "middle-only") << depthSorting << qreal(750) << qreal(1050) << false << true << false;
-        QTest::newRow(tag + "farthest-only") << depthSorting << qreal(1050) << qreal(-1) << false << false << true;
-        QTest::newRow(tag + "everything-culled") << depthSorting << qreal(2000) << qreal(-1) << false << false << false;
+        QTest::newRow(tag + "no-culling") << depthSorting << qreal(0) << qreal(-1) << true << true << true << untransformed;
+        QTest::newRow(tag + "nearest-only") << depthSorting << qreal(0) << qreal(750) << true << false << false << untransformed;
+        QTest::newRow(tag + "middle-only") << depthSorting << qreal(750) << qreal(1050) << false << true << false << untransformed;
+        QTest::newRow(tag + "farthest-only") << depthSorting << qreal(1050) << qreal(-1) << false << false << true << untransformed;
+        QTest::newRow(tag + "everything-culled") << depthSorting << qreal(2000) << qreal(-1) << false << false << false << untransformed;
+
+        // Placed 300 units farther from the camera, the instances are 908, 1200
+        // and 1505 units away. The distances are measured where the instances are
+        // drawn, not in the instance table.
+        for (Placement placement : { Placement::MovedParent, Placement::InstanceRoot }) {
+            const QByteArray prefix = tag + (placement == Placement::MovedParent ? "moved-" : "instance-root-");
+            QTest::newRow(prefix + "nearest-only") << depthSorting << qreal(0) << qreal(1050) << true << false << false << placement;
+            QTest::newRow(prefix + "middle-only") << depthSorting << qreal(1050) << qreal(1400) << false << true << false << placement;
+            QTest::newRow(prefix + "farthest-only") << depthSorting << qreal(1400) << qreal(-1) << false << false << true << placement;
+        }
     }
 }
 
@@ -74,6 +103,7 @@ void tst_Instancing::lod()
     QFETCH(bool, nearVisible);
     QFETCH(bool, midVisible);
     QFETCH(bool, farVisible);
+    QFETCH(Placement, placement);
 
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -83,6 +113,9 @@ void tst_Instancing::lod()
                                 { QLatin1String("lodMax"), lodMax } });
     view.setSource(testFileUrl(QLatin1String("lodinstancing.qml")));
     QCOMPARE(view.status(), QQuickView::Ready);
+    setPlacement(view.rootObject(), placement);
+    if (QTest::currentTestFailed())
+        return;
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
@@ -93,6 +126,38 @@ void tst_Instancing::lod()
     QVERIFY(comparePixelNormPos(result, NearPos, 0.5, nearVisible ? Qt::white : Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, MidPos, 0.5, midVisible ? Qt::white : Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, FarPos, 0.5, farVisible ? Qt::white : Qt::black, FUZZ));
+}
+
+// The instances are culled again when the model moves while the camera stands still,
+// also when only the position within each instance changes, as with an instance root.
+void tst_Instancing::lodMovedModel()
+{
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setInitialProperties({ { QLatin1String("lodMin"), 0.0 }, { QLatin1String("lodMax"), 1050.0 } });
+    view.setSource(testFileUrl(QLatin1String("lodinstancing.qml")));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    // Untransformed, 612 and 900 are in the range, 1206 is not. Placed 300 units
+    // farther, only the nearest instance, at 908, is.
+    const Placement placements[] = { Placement::Untransformed, Placement::MovedParent,
+                                     Placement::Untransformed, Placement::InstanceRoot,
+                                     Placement::Untransformed };
+    for (Placement placement : placements) {
+        setPlacement(view.rootObject(), placement);
+        if (QTest::currentTestFailed())
+            return;
+        const bool moved = placement != Placement::Untransformed;
+        const QImage result = grab(&view);
+        if (result.isNull())
+            return; // was QFAIL'ed already
+        QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+        QVERIFY(comparePixelNormPos(result, MidPos, 0.5, moved ? Qt::black : Qt::white, FUZZ));
+        QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
+    }
 }
 
 // A model that switches to another table draws that one, even when the two tables have the

@@ -610,7 +610,8 @@ public:
                                   const QVector3D &cameraDirection,
                                   const QVector3D &cameraPosition,
                                   float minThreshold,
-                                  float maxThreshold);
+                                  float maxThreshold,
+                                  const QSSGLayerRenderData &layerData);
 
     [[nodiscard]] QSSGRhiRenderableTexture *getRenderResult(QSSGRenderResult::Key id) { return &renderResults[size_t(id)]; }
     [[nodiscard]] const QSSGRhiRenderableTexture *getRenderResult(QSSGRenderResult::Key id) const { return &renderResults[size_t(id)]; }

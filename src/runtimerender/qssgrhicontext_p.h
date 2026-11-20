@@ -855,6 +855,10 @@ struct QSSGRhiInstanceBufferData
     QList<QSSGRhiSortData> sortData;
     QVector3D sortedCameraDirection;
     QVector3D cameraPosition;
+    // The global instance transform and the translation of the local one that the data was
+    // culled with, see instanceWorldPosition() in qssglayerrenderdata.cpp.
+    QMatrix4x4 globalInstanceTransform;
+    QVector3D localInstanceTranslation;
     QByteArray lodData;
     const QSSGRenderInstanceTable *table = nullptr;
     int serial = -1;
