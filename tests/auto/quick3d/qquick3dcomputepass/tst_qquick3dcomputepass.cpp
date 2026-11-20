@@ -10,6 +10,7 @@
 #include <QtQml/QQmlEngine>
 #include <QtQml/QQmlComponent>
 #include <QtQml/qqmlextensionplugin.h>
+#include <rhi/qrhi.h>
 #include <QtQuick3D/private/qquick3dcomputepass_p.h>
 #include <QtQuick3D/private/qquick3dshaderutils_p.h>
 #include <QtQuick3D/private/qquick3dshaderimage_p.h>
@@ -20,6 +21,7 @@
 #include <QtQuick3DRuntimeRender/private/qssgrendercomputepass_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
+#include <ssg/qssgrendercontextcore.h>
 
 #ifdef QT_STATIC
 // Static builds need the QML plugins explicitly imported, since the test loads
@@ -114,6 +116,7 @@ private slots:
     void testDispatchCommandRejectsInvalidGroupCounts();
     void testNullResourcePropertiesAssignedLater();
     void testResourceSwap();
+    void testImageSwapToAnotherShape();
 };
 
 void tst_QQuick3DComputePass::testCreation()
@@ -440,7 +443,9 @@ void tst_QQuick3DComputePass::testResourceSwap()
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Shader image format doesn't match format in shader")));
     QTest::ignoreMessage(QtWarningMsg, "ComputePass: Shader Image and/or Buffer processing failed in compute shader.");
     QQuick3DObjectPrivate::updateSpatialNode(pass.data(), node.data());
-    QVERIFY(!computeNode->isDirty(QSSGRenderComputePass::DirtyFlag::ShaderDirty));
+    QVERIFY(computeNode->isDirty(QSSGRenderComputePass::DirtyFlag::ShaderDirty));
+    QVERIFY(computeNode->computeShader.body.isEmpty());
+    computeNode->clearDirty(QSSGRenderComputePass::DirtyFlag::ShaderDirty);
 
     // ...and the r32f image follows in a later sync.
     releaseNode(imageB.data());
@@ -472,7 +477,76 @@ void tst_QQuick3DComputePass::testResourceSwap()
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Shader image type doesn't match type in shader")));
     QTest::ignoreMessage(QtWarningMsg, "ComputePass: Shader Image and/or Buffer processing failed in compute shader.");
     QQuick3DObjectPrivate::updateSpatialNode(pass.data(), node.data());
-    QVERIFY(!computeNode->isDirty(QSSGRenderComputePass::DirtyFlag::ShaderDirty));
+    QVERIFY(computeNode->computeShader.body.isEmpty());
+}
+
+// Swapping in an image of the same format but another shape changes the
+// declaration the shader needs, so the shader cannot be processed with it.
+// The pipeline built for the old shape must not be dispatched with the new
+// image bound, so the pass stops until a matching image is assigned again.
+void tst_QQuick3DComputePass::testImageSwapToAnotherShape()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl shaderUrl = writeShader(dir, QStringLiteral("image2d.comp"), computeShader("rgba8"));
+    QVERIFY(!shaderUrl.isEmpty());
+
+    QRhiNullInitParams params;
+    std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::Null, &params));
+    QVERIFY(rhi);
+    QSSGRenderContextInterface context(rhi.get());
+    QQuick3DSceneManager manager;
+    QQmlEngine engine;
+
+    const QByteArray image2DQml("import QtQuick3D; ShaderImage { width: 4; height: 4; format: ShaderImage.RGBA8 }");
+    QScopedPointer<QQuick3DShaderImage> image2D(createResource<QQuick3DShaderImage>(engine, image2DQml));
+    QScopedPointer<QQuick3DShaderImage> otherImage2D(createResource<QQuick3DShaderImage>(engine, image2DQml));
+    QScopedPointer<QQuick3DShaderImage> image3D(createResource<QQuick3DShaderImage>(
+            engine, "import QtQuick3D; ShaderImage { shape: ShaderImage.Image3D; width: 4; height: 4; depth: 4; format: ShaderImage.RGBA8 }"));
+    QScopedPointer<QQuick3DShaderStorageBuffer> buffer(createResource<QQuick3DShaderStorageBuffer>(
+            engine, "import QtQuick3D; ShaderStorageBuffer { size: 16 }"));
+    QVERIFY(image2D && otherImage2D && image3D && buffer);
+    const QList<QQuick3DObject *> resources { image2D.data(), otherImage2D.data(), image3D.data(), buffer.data() };
+    const auto imageNode = [](QQuick3DShaderImage *image) {
+        return static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(image)->spatialNode);
+    };
+
+    QScopedPointer<QQuick3DComputePass> pass(createResource<QQuick3DComputePass>(engine, computePassQml));
+    QVERIFY(pass != nullptr);
+    QQuick3DObjectPrivate::refSceneManager(pass.data(), manager);
+    const auto releaseNodes = qScopeGuard([&] {
+        for (QQuick3DObject *object : resources)
+            releaseNode(object);
+    });
+    for (QQuick3DObject *object : resources)
+        QVERIFY(createNode(object) != nullptr);
+
+    pass->setComputeShader(shaderUrl);
+    pass->setProperty("myImage", QVariant::fromValue(image2D.data()));
+    pass->setProperty("myBuffer", QVariant::fromValue(buffer.data()));
+
+    QScopedPointer<QSSGRenderGraphObject> node(QQuick3DObjectPrivate::updateSpatialNode(pass.data(), nullptr));
+    QVERIFY(node != nullptr);
+    auto *computeNode = static_cast<QSSGRenderComputePass *>(node.data());
+    computeNode->finalizeShaders(context);
+    QVERIFY(computeNode->isReady());
+
+    releaseNode(image2D.data());
+    pass->setProperty("myImage", QVariant::fromValue(image3D.data()));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Shader image type doesn't match type in shader")));
+    QTest::ignoreMessage(QtWarningMsg, "ComputePass: Shader Image and/or Buffer processing failed in compute shader.");
+    QQuick3DObjectPrivate::updateSpatialNode(pass.data(), node.data());
+    computeNode->finalizeShaders(context);
+    QVERIFY2(!computeNode->isReady(), "the pass would dispatch the image2D pipeline with an Image3D bound");
+
+    // A matching image makes the pass usable again.
+    releaseNode(image3D.data());
+    pass->setProperty("myImage", QVariant::fromValue(otherImage2D.data()));
+    QQuick3DObjectPrivate::updateSpatialNode(pass.data(), node.data());
+    computeNode->finalizeShaders(context);
+    QVERIFY(computeNode->isReady());
+    QCOMPARE(findUniform(computeNode->computeShader, "myImage")->value.value<QSSGShaderImage>().image,
+             imageNode(otherImage2D.data()));
 }
 
 QTEST_MAIN(tst_QQuick3DComputePass)

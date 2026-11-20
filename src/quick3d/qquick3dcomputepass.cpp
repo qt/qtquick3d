@@ -364,6 +364,11 @@ QSSGRenderGraphObject *QQuick3DComputePass::updateSpatialNode(QSSGRenderGraphObj
             computePassNode->computeShader.metadata.clear();
             if (!processMetadata(uniformProps, metadata, computePassNode->computeShader.metadata, shaderData)) {
                 qWarning("ComputePass: Shader Image and/or Buffer processing failed in compute shader.");
+                // The properties now refer to the new resources, which the
+                // pipeline built from the old body may not match, so stop
+                // dispatching until the shader can be processed again.
+                computePassNode->computeShader.body = {};
+                computePassNode->markDirty(QSSGRenderComputePass::DirtyFlag::ShaderDirty);
                 return computePassNode;
             }
 
