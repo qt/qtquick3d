@@ -1335,12 +1335,12 @@ void QSSGRhiContextPrivate::releaseCachedResources()
 
     m_instanceBuffers.clear();
 
-    for (const auto &instanceData : std::as_const(m_instanceBuffersLod)) {
+    for (const auto &instanceData : std::as_const(m_instanceBuffersPerModel)) {
         if (instanceData.owned)
             delete instanceData.buffer;
     }
 
-    m_instanceBuffersLod.clear();
+    m_instanceBuffersPerModel.clear();
 }
 
 QRhiShaderResourceBindings *QSSGRhiContextPrivate::srb(const QSSGRhiShaderResourceBindingList &bindings)
@@ -1647,7 +1647,7 @@ void QSSGRhiContextPrivate::releaseInstanceBuffer(QSSGRenderInstanceTable *insta
 
     // Forget this table in the per-model copies built from it, so that they are rebuilt even
     // if a new table later gets the same address.
-    for (auto &instanceData : m_instanceBuffersLod) {
+    for (auto &instanceData : m_instanceBuffersPerModel) {
         if (instanceData.table == instanceTable)
             instanceData.table = nullptr;
     }
@@ -1655,16 +1655,33 @@ void QSSGRhiContextPrivate::releaseInstanceBuffer(QSSGRenderInstanceTable *insta
 
 QSSGRhiInstanceBufferData &QSSGRhiContextPrivate::instanceBufferData(const QSSGRenderModel *model)
 {
-    return m_instanceBuffersLod[model];
+    return m_instanceBuffersPerModel[model];
+}
+
+void QSSGRhiContextPrivate::releaseModelInstanceCopy(const QSSGRenderModel *model)
+{
+    auto it = m_instanceBuffersPerModel.constFind(model);
+    if (it == m_instanceBuffersPerModel.constEnd() || !it->buffer)
+        return;
+    QSSGRhiInstanceBufferData &instanceData = m_instanceBuffersPerModel[model];
+    if (instanceData.owned)
+        delete instanceData.buffer;
+    instanceData.buffer = nullptr;
+    instanceData.sortedData = {};
+    instanceData.sortData = {};
+    instanceData.lodData = {};
+    // Rebuilt from the table if the model needs a copy again.
+    instanceData.serial = -1;
+    instanceData.sorting = false;
 }
 
 void QSSGRhiContextPrivate::releaseModelInstanceData(const QSSGRenderModel *model)
 {
-    auto it = m_instanceBuffersLod.constFind(model);
-    if (it != m_instanceBuffersLod.constEnd()) {
+    auto it = m_instanceBuffersPerModel.constFind(model);
+    if (it != m_instanceBuffersPerModel.constEnd()) {
         if (it->owned)
             delete it->buffer;
-        m_instanceBuffersLod.erase(it);
+        m_instanceBuffersPerModel.erase(it);
     }
 }
 

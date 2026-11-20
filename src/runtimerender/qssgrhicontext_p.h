@@ -856,7 +856,7 @@ struct QSSGRhiInstanceBufferData
     QVector3D sortedCameraDirection;
     QVector3D cameraPosition;
     // The global instance transform and the translation of the local one that the data was
-    // culled with, see instanceWorldPosition() in qssglayerrenderdata.cpp.
+    // culled and sorted with, see instanceWorldPosition() in qssglayerrenderdata.cpp.
     QMatrix4x4 globalInstanceTransform;
     QVector3D localInstanceTranslation;
     QByteArray lodData;
@@ -1161,7 +1161,12 @@ public:
     QSSGRhiInstanceBufferData &instanceBufferData(QSSGRenderInstanceTable *instanceTable);
     void releaseInstanceBuffer(QSSGRenderInstanceTable *instanceTable);
 
+    // The instance data of a model that culls or depth sorts its table, which depends on the
+    // transform of the model and so is not shared with the other models drawing the table.
     QSSGRhiInstanceBufferData &instanceBufferData(const QSSGRenderModel *model);
+    // Releases the culled or sorted copy of a model that no longer needs one, and draws the
+    // data of the table instead.
+    void releaseModelInstanceCopy(const QSSGRenderModel *model);
     void releaseModelInstanceData(const QSSGRenderModel *model);
 
     QSSGRhiParticleData &particleData(const QSSGRenderGraphObject *particlesOrModel);
@@ -1185,7 +1190,7 @@ public:
     QHash<QSSGComputePipelineStateKey, QRhiComputePipeline *> m_computePipelines;
     QHash<QSSGRhiDummyTextureKey, QRhiTexture *> m_dummyTextures;
     QHash<QSSGRenderInstanceTable *, QSSGRhiInstanceBufferData> m_instanceBuffers;
-    QHash<const QSSGRenderModel *, QSSGRhiInstanceBufferData> m_instanceBuffersLod;
+    QHash<const QSSGRenderModel *, QSSGRhiInstanceBufferData> m_instanceBuffersPerModel;
     QHash<const QSSGRenderGraphObject *, QSSGRhiParticleData> m_particleData;
     QSSGRhiContextStats m_stats;
 };

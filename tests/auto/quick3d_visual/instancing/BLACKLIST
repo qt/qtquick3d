@@ -49,3 +49,9 @@ android
 android
 [lodMovedModel]
 android
+# depthSortingTurnedModel and depthSortingTableSwitch draw a depth sorted copy
+# from such a buffer after the first frame.
+[depthSortingTurnedModel]
+android
+[depthSortingTableSwitch]
+android

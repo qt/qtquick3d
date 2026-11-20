@@ -3301,15 +3301,17 @@ static QVector3D instanceWorldPosition(const QSSGRenderInstanceTableEntry &insta
     return globalInstanceTransform.map(tablePosition + entryTranslation);
 }
 
+// Sorts back to front along the camera direction, by where the instances are drawn.
 static void sortInstances(QSpan<QSSGRenderInstanceTableEntry> sortedInstances, QList<QSSGRhiSortData> &sortData,
-                          QSpan<const QSSGRenderInstanceTableEntry> instances, const QVector3D &cameraDirection)
+                          QSpan<const QSSGRenderInstanceTableEntry> instances,
+                          const QMatrix4x4 &globalInstanceTransform, const QVector3D &localInstanceTranslation,
+                          const QVector3D &cameraDirection)
 {
     const int count = int(qMin(instances.size(), sortedInstances.size()));
     sortData.resize(count);
     // create sort data
     for (int i = 0; i < count; ++i) {
-        const QSSGRenderInstanceTableEntry &instance = instances[i];
-        const QVector3D pos = QVector3D(instance.row0.w(), instance.row1.w(), instance.row2.w());
+        const QVector3D pos = instanceWorldPosition(instances[i], globalInstanceTransform, localInstanceTranslation);
         sortData[i] = {QVector3D::dotProduct(pos, cameraDirection), i};
     }
 
@@ -3359,7 +3361,6 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
     auto &modelContext = renderable->modelContext;
     auto &instanceBuffer = renderable->instanceBuffer; // intentional ref2ptr
-    const QMatrix4x4 &renderableGlobalTransform = renderable->modelContext.globalTransform;
     if (!modelContext.model.instancing() || instanceBuffer)
         return instanceBuffer;
     const InstanceTransforms instanceTransforms = layerData.getInstanceTransforms(modelContext.model);
@@ -3368,23 +3369,29 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     // Drop the count of an earlier LOD range, or instanceCount() is invalid.
     if (!usesLod)
         modelContext.model.instanceLodCount = -1;
-    QSSGRhiInstanceBufferData &instanceData(usesLod ? rhiCtxD->instanceBufferData(&modelContext.model) : rhiCtxD->instanceBufferData(table));
+    // Culled or sorted data depends on the transform of the model, so it cannot be shared
+    // with the other models that use the same table.
+    const bool perModel = usesLod || table->isDepthSortingEnabled();
+    if (!perModel)
+        rhiCtxD->releaseModelInstanceCopy(&modelContext.model);
+    QSSGRhiInstanceBufferData &instanceData(perModel ? rhiCtxD->instanceBufferData(&modelContext.model) : rhiCtxD->instanceBufferData(table));
     quint32 instanceBufferSize = table->dataSize();
     // Create or resize the instance buffer ### if (instanceData.owned)
     bool sortingChanged = table->isDepthSortingEnabled() != instanceData.sorting;
     bool cameraDirectionChanged = !qFuzzyCompare(instanceData.sortedCameraDirection, cameraDirection);
     bool cameraPositionChanged = !qFuzzyCompare(instanceData.cameraPosition, cameraPosition);
-    bool updateInstanceBuffer = table != instanceData.table
-            || table->serial() != instanceData.serial
-            || sortingChanged
-            || (cameraDirectionChanged && table->isDepthSortingEnabled());
-    bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
     const QMatrix4x4 &globalInstanceTransform = instanceTransforms.global;
     // Where the origin of the model is within each instance, see instanceWorldPosition().
     const QVector3D localInstanceTranslation = instanceTransforms.local.column(3).toVector3D();
-    // The distances change when the model or its parent moves while the camera stands still.
+    // The distances and the depth order change when the model or its parent moves while
+    // the camera stands still.
     bool transformChanged = instanceData.globalInstanceTransform != globalInstanceTransform
             || instanceData.localInstanceTranslation != localInstanceTranslation;
+    bool updateInstanceBuffer = table != instanceData.table
+            || table->serial() != instanceData.serial
+            || sortingChanged
+            || ((cameraDirectionChanged || transformChanged) && table->isDepthSortingEnabled());
+    bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
     bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged || transformChanged) && usesLod;
     // A range set again after it was unset, which dropped the count, while the copy kept the
     // instances it was culled with.
@@ -3417,12 +3424,13 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         const void *data = nullptr;
         if (table->isDepthSortingEnabled()) {
             if (updateInstanceBuffer) {
-                QMatrix4x4 invGlobalTransform = renderableGlobalTransform.inverted();
                 instanceData.sortedData.resize(table->dataSize());
                 sortInstances(instanceEntries(instanceData.sortedData),
                               instanceData.sortData,
                               instanceEntries(table->constData(), table->dataSize(), table->count()),
-                              invGlobalTransform.map(cameraDirection).normalized());
+                              globalInstanceTransform,
+                              localInstanceTranslation,
+                              cameraDirection);
             }
             data = instanceData.sortedData.constData();
             instanceData.sortedCameraDirection = cameraDirection;

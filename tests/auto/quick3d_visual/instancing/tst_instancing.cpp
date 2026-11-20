@@ -18,6 +18,9 @@ class tst_Instancing : public QQuick3DDataTest
 {
     Q_OBJECT
 
+private:
+    bool showScene(QQuickView &view, const char *fileName);
+
 private slots:
     void initTestCase() override;
     void lod_data();
@@ -26,6 +29,10 @@ private slots:
     void lodTableSwitch();
     void lodRelease();
     void lodRangeUnset();
+    void depthSortingTransformed();
+    void depthSortingTurnedModel();
+    void depthSortingTableSwitch();
+    void depthSortingRelease();
 };
 
 void tst_Instancing::initTestCase()
@@ -205,14 +212,14 @@ void tst_Instancing::lodRelease()
     QVERIFY(model);
     const auto *renderModel = static_cast<const QSSGRenderModel *>(QQuick3DObjectPrivate::get(model)->spatialNode);
     QVERIFY(renderModel);
-    QVERIFY(rhiCtx->m_instanceBuffersLod.contains(renderModel));
+    QVERIFY(rhiCtx->m_instanceBuffersPerModel.contains(renderModel));
 
     // Deleted rather than hidden, as a hidden model keeps its render node and its data. The
     // render node is released on the render thread, in a later frame.
     delete model;
-    for (int frame = 0; frame < 10 && rhiCtx->m_instanceBuffersLod.contains(renderModel); ++frame)
+    for (int frame = 0; frame < 10 && rhiCtx->m_instanceBuffersPerModel.contains(renderModel); ++frame)
         QVERIFY(waitForFrames(&view, 1));
-    QVERIFY(!rhiCtx->m_instanceBuffersLod.contains(renderModel));
+    QVERIFY(!rhiCtx->m_instanceBuffersPerModel.contains(renderModel));
 }
 
 // A model that stops using instancingLodMin/Max draws the whole table again, and only the
@@ -258,6 +265,127 @@ void tst_Instancing::lodRangeUnset()
     QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
     QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
+}
+
+// Loads fileName into view and shows it.
+bool tst_Instancing::showScene(QQuickView &view, const char *fileName)
+{
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setSource(testFileUrl(QLatin1String(fileName)));
+    if (view.status() != QQuickView::Ready)
+        return false;
+    view.show();
+    return QTest::qWaitForWindowExposed(&view);
+}
+
+// Which slab is in front, red or blue, of the left and right model in a grab of depthsorting.qml.
+// Drawn last, the near slab contributes twice as much as the far one.
+static bool redInFront(const QImage &image, bool left)
+{
+    const QColor color = image.pixelColor(image.width() * (left ? 1 : 3) / 4, image.height() / 2);
+    return color.red() > color.blue();
+}
+
+// The instances are sorted by where they are drawn, per model: the same table needs
+// opposite orders for a model and a turned around one, and moving them must not matter.
+void tst_Instancing::depthSortingTransformed()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "depthsorting.qml"));
+
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(redInFront(result, true));
+    QVERIFY(!redInFront(result, false));
+}
+
+// The order is rebuilt when a model turns while the camera stands still.
+void tst_Instancing::depthSortingTurnedModel()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "depthsorting.qml"));
+
+    QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(redInFront(result, true));
+    QVERIFY(!redInFront(result, false));
+
+    view.rootObject()->setProperty("turned", true);
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(!redInFront(result, true));
+    QVERIFY(redInFront(result, false));
+}
+
+// A model that switches to another sorted table draws that one in its own order, even when
+// the two tables have the same update count.
+void tst_Instancing::depthSortingTableSwitch()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "depthsorting.qml"));
+    QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(redInFront(result, true));
+    QVERIFY(!redInFront(result, false));
+
+    // The other table has the colors the other way around.
+    view.rootObject()->setProperty("swappedColors", true);
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(!redInFront(result, true));
+    QVERIFY(redInFront(result, false));
+}
+
+// A model keeps its own sorted copy of the table only while the table is sorted, and the
+// copy is released with the model.
+void tst_Instancing::depthSortingRelease()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "depthsorting.qml"));
+    QVERIFY(!grab(&view).isNull());
+
+    QQuick3DWindowAttachment *wa = QQuick3DSceneManager::getOrSetWindowAttachment(view);
+    QVERIFY(wa && wa->rci());
+    QSSGRhiContextPrivate *rhiCtx = QSSGRhiContextPrivate::get(wa->rci()->rhiContext().get());
+    QVERIFY(rhiCtx);
+    const auto renderModel = [&view](const char *name) {
+        auto *model = view.rootObject()->property(name).value<QQuick3DModel *>();
+        return model ? static_cast<const QSSGRenderModel *>(QQuick3DObjectPrivate::get(model)->spatialNode) : nullptr;
+    };
+    const QSSGRenderModel *left = renderModel("leftModel");
+    const QSSGRenderModel *right = renderModel("rightModel");
+    QVERIFY(left && right);
+    const auto hasCopy = [rhiCtx](const QSSGRenderModel *model) {
+        const auto it = rhiCtx->m_instanceBuffersPerModel.constFind(model);
+        return it != rhiCtx->m_instanceBuffersPerModel.cend() && it->buffer;
+    };
+    QVERIFY(hasCopy(left));
+    QVERIFY(hasCopy(right));
+
+    // Without sorting, both models draw the data of the table.
+    view.rootObject()->setProperty("sorting", false);
+    QVERIFY(!grab(&view).isNull());
+    QVERIFY(!hasCopy(left));
+    QVERIFY(!hasCopy(right));
+
+    // Sorted again, each model gets its order back.
+    view.rootObject()->setProperty("sorting", true);
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(hasCopy(left));
+    QVERIFY(hasCopy(right));
+    QVERIFY(redInFront(result, true));
+    QVERIFY(!redInFront(result, false));
+
+    // A model that goes away releases its data, the other one keeps its own. Deleted rather
+    // than hidden, as a hidden model keeps its render node and its data. The render node is
+    // released on the render thread, in a later frame.
+    delete view.rootObject()->property("rightModel").value<QQuick3DModel *>();
+    for (int frame = 0; frame < 10 && rhiCtx->m_instanceBuffersPerModel.contains(right); ++frame)
+        QVERIFY(waitForFrames(&view, 1));
+    QVERIFY(!rhiCtx->m_instanceBuffersPerModel.contains(right));
+    QVERIFY(hasCopy(left));
 }
 
 QTEST_MAIN(tst_Instancing)
