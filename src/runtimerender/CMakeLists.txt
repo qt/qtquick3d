@@ -86,6 +86,7 @@ qt_internal_add_module(Quick3DRuntimeRender
         rendererimpl/qssgcputonemapper_p.h
         extensionapi/qssgrenderextensions.h extensionapi/qssgrenderextensions.cpp
         extensionapi/qssgrenderhelpers.h extensionapi/qssgrenderhelpers.cpp
+        extensionapi/qssgrhiresourcehandle_p.h extensionapi/qssgrhiresourcehandle.cpp
         qssgdebugdrawsystem_p.h qssgdebugdrawsystem.cpp
         qssguserrenderpassmanager.cpp qssguserrenderpassmanager_p.h
         qssgcomputemanager.cpp qssgcomputemanager_p.h

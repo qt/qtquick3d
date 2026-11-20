@@ -4,6 +4,7 @@
 #include <QTest>
 #include <QtQuick/QQuickView>
 #include "../shared/util.h"
+#include "bufferproviderextension.h"
 #include "computeresultextension.h"
 #include <rhi/qrhi.h>
 #include <QtQuick3D/private/qquick3dshaderimage_p.h>
@@ -105,6 +106,8 @@ private slots:
     void testCustomMaterialWrite();
     void testBufferProvider();
     void testBufferProviderUnregistered();
+    void testBufferProviderReplaced_data();
+    void testBufferProviderReplaced();
     void testComputeResultExtensionApi_data();
     void testComputeResultExtensionApi();
 };
@@ -476,6 +479,40 @@ void tst_ComputePasses::testBufferProviderUnregistered()
     QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::magenta, FUZZ));
 }
 
+void tst_ComputePasses::testBufferProviderReplaced_data()
+{
+    QTest::addColumn<bool>("deleteFirst");
+    QTest::newRow("createFirst") << false;
+    // The new buffer can get the address of the previous one.
+    QTest::newRow("deleteFirst") << true;
+}
+
+void tst_ComputePasses::testBufferProviderReplaced()
+{
+    // The provider replaces its buffer by deleting the previous one before
+    // registering the new one. The renderer must not touch the previous
+    // buffer when it is handed the new one, and the passes must pick up the
+    // new buffer.
+    QFETCH(bool, deleteFirst);
+    QScopedPointer<QQuickView> view(createView(QLatin1String("bufferprovider.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::magenta, FUZZ));
+
+    auto *provider = view->rootObject()->findChild<BufferProviderExtension *>();
+    QVERIFY(provider);
+    provider->setProperty("deleteFirst", deleteFirst);
+    for (int generation = 1; generation <= 3; ++generation) {
+        provider->setGeneration(generation);
+        result = grab(view.data());
+        QVERIFY(!result.isNull());
+        QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::magenta, FUZZ));
+    }
+}
+
 void tst_ComputePasses::testComputeResultExtensionApi_data()
 {
     QTest::addColumn<QString>("scene");
@@ -498,10 +535,10 @@ void tst_ComputePasses::testComputeResultExtensionApi()
 {
     // A ComputeResultExtension (a C++ RenderExtension) looks up the GPU
     // resources behind the ShaderImage/ShaderStorageBuffer objects a
-    // ComputePass writes, through QSSGFrameData::getShaderImageTexture() and
-    // getShaderStorageBuffer(), and verifies that every id resolved to the
-    // right resource; see computeresult.qml and computeresult_multiview.qml
-    // for the scenes and computeresultextension.h for the individual checks.
+    // ComputePass writes, through QSSGFrameData::getRhiResource(), and
+    // verifies that every id resolved to the right resource; see
+    // computeresult.qml and computeresult_multiview.qml for the scenes and
+    // computeresultextension.h for the individual checks.
     QFETCH(QString, scene);
     QFETCH(QSize, size);
     QFETCH(QPointF, passOutputPos);

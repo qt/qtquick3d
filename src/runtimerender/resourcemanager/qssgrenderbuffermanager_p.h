@@ -25,6 +25,7 @@
 #include <QtQuick3DRuntimeRender/private/qssgrendershadercache_p.h>
 #include <QtQuick3DRuntimeRender/private/qssguserrenderpassmanager_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderuserpass_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
 
 #include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
@@ -143,6 +144,12 @@ public:
     QRhiTexture *shaderImageTexture(const QSSGRenderImage &image) const;
     QRhiBuffer *storageBuffer(const QSSGRenderBuffer &buffer) const;
 
+    // Handles for QSSGFrameData::getRhiResource(). With load set, the resource is
+    // first created or recreated if needed, as by loadRenderImage() and
+    // loadBuffer(); otherwise these are non-creating lookups.
+    QSSGRhiResourceHandle shaderImageRhiResource(QSSGRenderImage &image, bool load);
+    QSSGRhiResourceHandle storageBufferRhiResource(QSSGRenderBuffer &buffer, bool load);
+
     QSSGRenderMesh *getMeshForPicking(const QSSGRenderModel &model, const QString &lightmap) const;
     QSSGBounds3 getModelBounds(const QSSGRenderModel *model);
 
@@ -245,6 +252,10 @@ private:
     QHash<std::pair<QSSGRenderGeometry *, QString>, MeshData> customMeshMap; // Meshes (QQuick3DGeometry)
     QHash<const QSSGRenderBuffer*, QRhiBuffer *> renderBuffers;
     QHash<const QSSGRenderImage*, QRhiTexture *> renderImages;
+    // The registry of the context holds the records for the handles given out
+    // for renderImages, renderBuffers and renderExtensionBuffer. Retire a
+    // resource there before releasing or replacing it.
+    QSSGRhiResourceRegistry &resourceRegistry() const;
 
     using QSSGUserRenderPassManagerWeakPtr = std::weak_ptr<QSSGUserRenderPassManager>;
     std::vector<QSSGUserRenderPassManagerWeakPtr> userRenderPassManagers;

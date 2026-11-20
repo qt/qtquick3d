@@ -24,8 +24,7 @@ struct ComputeResultProbeState
 
 // A QQuick3DRenderExtension that looks up the GPU resources behind a set of
 // ShaderImage and ShaderStorageBuffer objects through
-// QSSGFrameData::getShaderImageTexture() and getShaderStorageBuffer(), which
-// is how a C++ RenderExtension gets at what a ComputePass wrote.
+// QSSGFrameData::getRhiResource(), which is how a C++ RenderExtension gets at what a ComputePass wrote.
 //
 // The extension is deliberately Main/PostColor: when it is in the same View3D
 // as the ComputePass, that is the only extension stage ordered after the QML

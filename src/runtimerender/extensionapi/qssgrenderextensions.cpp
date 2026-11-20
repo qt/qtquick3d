@@ -138,79 +138,84 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
 }
 
 /*!
-    \return The texture backing the \l {QtQuick3D::ShaderImage}{ShaderImage} with the given
-    \a shaderImageId, or \nullptr if there is none.
+    \return A handle to the RHI resource currently backing the scene resource
+    with the given \a resourceId, or an invalid handle if there is none.
 
-    Use \l QQuick3DExtensionHelpers::getResourceId() to get the id of a
-    ShaderImage.
+    \a resourceId identifies the scene resource, a
+    \l {QtQuick3D::ShaderImage}{ShaderImage} or a
+    \l {QtQuick3D::ShaderStorageBuffer}{ShaderStorageBuffer}; use
+    \l QQuick3DExtensionHelpers::getResourceId() to get it. The returned
+    handle refers to the QRhiTexture or QRhiBuffer the renderer created for
+    it, see QSSGRhiResourceHandle::texture() and
+    QSSGRhiResourceHandle::buffer(). The scene resource keeps its id when the
+    renderer replaces that RHI resource, so call this function again rather
+    than storing the result; see
+    \l {QSSGRhiResourceHandle#Scene resources and RHI resources}{Scene resources and RHI resources}.
 
-    The texture is created the first time the image is used in a window, for
-    example by a \l {QtQuick3D::ComputePass}{ComputePass}, \l {QtQuick3D::RenderPass}{RenderPass},
-    \l {QtQuick3D::CustomMaterial}{CustomMaterial} or \l {QtQuick3D::Effect}{Effect},
-    so this function returns \nullptr until then. The texture is shared by
-    every View3D in the window, independent of which one uses it, and it is
-    recreated when the size or format of the image changes. The returned
-    texture is therefore only valid within the current frame and should be
-    queried again on each new frame.
+    The resource is shared by every View3D in the window, independent of which
+    one uses it. When called from \l QSSGRenderExtension::prepareData(), the
+    resource is created, or recreated if the scene resource changed, before the
+    handle is returned, so the handle refers to the resource used for the rest
+    of the frame. When called later in the frame, the function only looks up
+    the resource and returns an invalid handle if no pass has used it yet.
 
-    \note Even if the function returns a texture, its content is only what
-    the passes using it have written so far. To see what a ComputePass in the
-    same View3D wrote this frame, read the texture from an extension that runs
-    after the user passes, such as one with the \c Main
+    If the ShaderStorageBuffer has a
+    \l {QtQuick3D::ShaderStorageBuffer::bufferProvider}{buffer provider} that
+    has registered a buffer with
+    \l QSSGRenderExtensionHelpers::registerRenderResultBuffer(), the handle
+    refers to that buffer. It becomes invalid when the provider registers a
+    different buffer, unregisters it or is destroyed. The provider must
+    unregister the buffer before destroying it.
+
+    The handle does not keep the resource alive. Check
+    QSSGRhiResourceHandle::isValid() before using a handle kept from an
+    earlier frame, and compare it with the result of a new call to find out
+    whether the resource has been replaced.
+
+    \note The content of the resource is only what the passes using it have
+    written so far. To see what a ComputePass in the same View3D wrote this
+    frame, read the resource from an extension that runs after the user
+    passes, such as one with the \c Main
     \l {QSSGRenderExtension::RenderMode}{render mode} and the \c PostColor
     \l {QSSGRenderExtension::RenderStage}{render stage}. The order in which
     different View3Ds are rendered is not defined.
 
     \since 6.13
-    \sa getShaderStorageBuffer()
+    \sa QSSGRhiResourceHandle
 */
-QRhiTexture *QSSGFrameData::getShaderImageTexture(QSSGResourceId shaderImageId) const
+QSSGRhiResourceHandle QSSGFrameData::getRhiResource(QSSGResourceId resourceId) const
 {
-    if (shaderImageId == QSSGResourceId::Invalid)
-        return nullptr;
+    if (resourceId == QSSGResourceId::Invalid)
+        return {};
 
-    const auto *image = QSSGRenderGraphObjectUtils::getResource<QSSGRenderImage>(shaderImageId);
-    QSSG_ASSERT_X(image && (image->type == QSSGRenderGraphObject::Type::Image2D
-                            || image->type == QSSGRenderGraphObject::Type::ImageCube),
-                  "Resource is not a ShaderImage", return nullptr);
+    auto *object = QSSGRenderGraphObjectUtils::getResource<QSSGRenderGraphObject>(resourceId);
+    QSSG_ASSERT(object, return {});
 
-    return m_ctx->bufferManager()->shaderImageTexture(*image);
-}
+    // Only create or recreate the resource during the data preparation, which
+    // runs outside of any render pass, so buffer uploads can be committed.
+    const auto *data = QSSGLayerRenderData::getCurrent(*m_ctx->renderer());
+    const bool load = data && data->layerPrepResult.getState() == QSSGLayerRenderPreparationResult::State::DataPrep;
 
-/*!
-    \return The buffer backing the
-    \l {QtQuick3D::ShaderStorageBuffer}{ShaderStorageBuffer} with the given
-    \a storageBufferId, or \nullptr if there is none.
+    const auto &bufferManager = m_ctx->bufferManager();
+    switch (object->type) {
+    case QSSGRenderGraphObject::Type::Image2D:
+    case QSSGRenderGraphObject::Type::ImageCube:
+        return bufferManager->shaderImageRhiResource(static_cast<QSSGRenderImage &>(*object), load);
+    case QSSGRenderGraphObject::Type::ShaderStorageBuffer: {
+        QSSGRhiResourceHandle resource = bufferManager->storageBufferRhiResource(static_cast<QSSGRenderBuffer &>(*object), load);
+        // Loading can queue an upload of the buffer data. Nothing else is
+        // guaranteed to commit it before an extension uses the buffer, so do
+        // it here, as the mesh uploads earlier in the preparation do.
+        if (load)
+            bufferManager->commitBufferResourceUpdates();
+        return resource;
+    }
+    default:
+        break;
+    }
 
-    Use \l QQuick3DExtensionHelpers::getResourceId() to get the id of a
-    ShaderStorageBuffer.
-
-    If the ShaderStorageBuffer has a
-    \l {QtQuick3D::ShaderStorageBuffer::bufferProvider}{buffer provider} that
-    has registered a buffer with
-    \l QSSGRenderExtensionHelpers::registerRenderResultBuffer(), that buffer
-    is returned. Otherwise the buffer is the one the engine creates the first
-    time the ShaderStorageBuffer is used in a window, and this function returns
-    \nullptr until then.
-
-    The same rules as for \l getShaderImageTexture() apply: the buffer is
-    shared by every View3D in the window, it can be recreated when the
-    ShaderStorageBuffer changes, and it should be queried again on each new
-    frame.
-
-    \since 6.13
-    \sa getShaderImageTexture()
-*/
-QRhiBuffer *QSSGFrameData::getShaderStorageBuffer(QSSGResourceId storageBufferId) const
-{
-    if (storageBufferId == QSSGResourceId::Invalid)
-        return nullptr;
-
-    const auto *buffer = QSSGRenderGraphObjectUtils::getResource<QSSGRenderBuffer>(storageBufferId);
-    QSSG_ASSERT_X(buffer && buffer->type == QSSGRenderGraphObject::Type::ShaderStorageBuffer,
-                  "Resource is not a ShaderStorageBuffer", return nullptr);
-
-    return m_ctx->bufferManager()->storageBuffer(*buffer);
+    qWarning("QSSGFrameData::getRhiResource: The resource is not a ShaderImage or a ShaderStorageBuffer.");
+    return {};
 }
 
 /*!

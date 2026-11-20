@@ -44,16 +44,26 @@ public:
         if (QQuick3DExtensionHelpers::isNull(extensionId))
             return false;
 
-        if (!m_buffer) {
-            QRhi *rhi = data.contextInterface()->rhiContext()->rhi();
-            // One vec4, all that producer.comp/consumer.comp use.
-            m_buffer = rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 16);
-            m_buffer->setName(QByteArrayLiteral("BufferProviderExtension buffer"));
-            if (!m_buffer->create()) {
+        if (!m_buffer || m_bufferGeneration != generation) {
+            if (deleteFirst) {
                 delete m_buffer;
                 m_buffer = nullptr;
+            }
+            QRhi *rhi = data.contextInterface()->rhiContext()->rhi();
+            // One vec4, all that producer.comp/consumer.comp use.
+            QRhiBuffer *buffer = rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 16);
+            buffer->setName(QByteArrayLiteral("BufferProviderExtension buffer"));
+            if (!buffer->create()) {
+                delete buffer;
                 return false;
             }
+            // Replace the buffer the usual way: the previous one is deleted
+            // before the new one is registered, so the renderer is handed a
+            // pointer to a buffer that no longer exists as the previous
+            // result.
+            delete m_buffer;
+            m_buffer = buffer;
+            m_bufferGeneration = generation;
         }
 
         QSSGRenderExtensionHelpers::registerRenderResultBuffer(data, extensionId, registerNull ? nullptr : m_buffer);
@@ -69,8 +79,11 @@ public:
 private:
     QQuick3DObject *m_frontend = nullptr;
     QRhiBuffer *m_buffer = nullptr;
+    int m_bufferGeneration = 0;
 public:
     bool registerNull = false;
+    bool deleteFirst = false;
+    int generation = 0;
 };
 
 BufferProviderExtension::BufferProviderExtension(QQuick3DObject *parent)
@@ -78,10 +91,22 @@ BufferProviderExtension::BufferProviderExtension(QQuick3DObject *parent)
 {
 }
 
+void BufferProviderExtension::setGeneration(int generation)
+{
+    if (m_generation == generation)
+        return;
+    m_generation = generation;
+    emit generationChanged();
+    update();
+}
+
 QSSGRenderGraphObject *BufferProviderExtension::updateSpatialNode(QSSGRenderGraphObject *node)
 {
     if (!node)
         node = new BufferProviderRenderer(this);
-    static_cast<BufferProviderRenderer *>(node)->registerNull = m_registerNull;
+    auto *renderer = static_cast<BufferProviderRenderer *>(node);
+    renderer->registerNull = m_registerNull;
+    renderer->deleteFirst = m_deleteFirst;
+    renderer->generation = m_generation;
     return node;
 }

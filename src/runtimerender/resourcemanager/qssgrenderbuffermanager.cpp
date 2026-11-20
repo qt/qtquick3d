@@ -205,6 +205,7 @@ QSSGRenderImageTexture QSSGBufferManager::loadRenderImage(QSSGRenderImage *image
         QRhiTexture *rhiTex = renderImages.value(image);
 
         if (rhiTex && image->m_flags.testFlag(QSSGRenderImage::Flag::ShaderImageDirty)) {
+            resourceRegistry().retire(rhiTex);
             rhiTex->deleteLater();
             rhiTex = nullptr;
         }
@@ -457,6 +458,7 @@ QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
     // Recreate on shrinking too: the binding covers the whole buffer, so a
     // runtime-sized array's length() would otherwise still count the old size.
     if (rhiBuf && dirty && rhiBuf->size() != requiredSize) {
+        resourceRegistry().retire(rhiBuf);
         rhiBuf->deleteLater();
         rhiBuf = nullptr;
     }
@@ -489,6 +491,26 @@ QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
 QRhiTexture *QSSGBufferManager::shaderImageTexture(const QSSGRenderImage &image) const
 {
     return image.m_shaderImage ? renderImages.value(&image) : nullptr;
+}
+
+QSSGRhiResourceHandle QSSGBufferManager::shaderImageRhiResource(QSSGRenderImage &image, bool load)
+{
+    if (!image.m_shaderImage)
+        return {};
+    if (load)
+        loadRenderImage(&image);
+    return resourceRegistry().handle(shaderImageTexture(image));
+}
+
+QSSGRhiResourceHandle QSSGBufferManager::storageBufferRhiResource(QSSGRenderBuffer &buffer, bool load)
+{
+    QRhiBuffer *rhiBuf = load ? loadBuffer(buffer) : storageBuffer(buffer);
+    return resourceRegistry().handle(rhiBuf);
+}
+
+QSSGRhiResourceRegistry &QSSGBufferManager::resourceRegistry() const
+{
+    return QSSGRhiContextPrivate::get(m_contextInterface->rhiContext().get())->resourceRegistry();
 }
 
 QRhiBuffer *QSSGBufferManager::storageBuffer(const QSSGRenderBuffer &buffer) const
@@ -1680,6 +1702,7 @@ void QSSGBufferManager::releaseTextureData(const CustomImageCacheKey &key)
 void QSSGBufferManager::releaseBuffer(const QSSGRenderBuffer &buffer)
 {
     if (renderBuffers.contains(&buffer)) {
+        resourceRegistry().retire(renderBuffers[&buffer]);
         renderBuffers[&buffer]->deleteLater();
         renderBuffers.remove(&buffer);
     }
@@ -1687,6 +1710,7 @@ void QSSGBufferManager::releaseBuffer(const QSSGRenderBuffer &buffer)
 void QSSGBufferManager::releaseRenderImage(const QSSGRenderImage &image)
 {
     if (renderImages.contains(&image)) {
+        resourceRegistry().retire(renderImages[&image]);
         renderImages[&image]->deleteLater();
         renderImages.remove(&image);
     }
@@ -1695,7 +1719,7 @@ void QSSGBufferManager::releaseRenderImage(const QSSGRenderImage &image)
 void QSSGBufferManager::releaseExtensionResult(const QSSGRenderExtension &rext)
 {
     renderExtensionTexture.remove(&rext);
-    renderExtensionBuffer.remove(&rext);
+    resourceRegistry().retire(renderExtensionBuffer.take(&rext));
 }
 
 void QSSGBufferManager::releaseUserRenderPass(const QSSGRenderUserPassBase &upass)
@@ -2191,8 +2215,14 @@ void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &exten
 }
 void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &extensions, QRhiBuffer *buffer)
 {
+    // The provider can delete the previous buffer before creating the new
+    // one, which can then get the same address, so the pointers alone do not
+    // tell whether the buffer was replaced.
+    resourceRegistry().retireIfReplaced(buffer);
     // Unlike textures, a buffer whose extension has no result falls back to
     // the node's own buffer in loadBuffer(), so drop the entry.
+    if (QRhiBuffer *previous = renderExtensionBuffer.value(&extensions); previous != buffer)
+        resourceRegistry().retire(previous);
     if (buffer)
         renderExtensionBuffer.insert(&extensions, buffer);
     else
@@ -2262,6 +2292,7 @@ void QSSGBufferManager::clear()
     // To allow trying to read the lightmap file again
     lightmapSourceDirty = true;
 
+    resourceRegistry().retireAll();
     for (auto *buffer : std::as_const(renderBuffers))
         delete buffer;
     for (auto *image : std::as_const(renderImages))

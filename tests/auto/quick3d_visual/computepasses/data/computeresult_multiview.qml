@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
-// QSSGFrameData::getShaderImageTexture()/getShaderStorageBuffer() across
+// QSSGFrameData::getRhiResource() across
 // View3Ds.
 //
 // The ComputePass and the resources it writes live in the left View3D, while

@@ -23,6 +23,7 @@
 #include <QtQuick3DUtils/private/qssgrenderbasetypes_p.h>
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 #include <ssg/qssgrhicontext.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 
 #include <QtCore/qhash.h>
 #include <QtCore/qvarlengtharray.h>
@@ -1182,9 +1183,15 @@ class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRhiContextPrivate
         : q_ptr(&rhiCtx)
         , m_rhi(rhi_)
         , m_stats(rhiCtx)
+        , m_resourceRegistry(rhi_)
     {}
 
 public:
+    // The records for the QSSGRhiResourceHandles given out for the resources
+    // of this context. Retire a resource here before releasing or replacing
+    // it.
+    [[nodiscard]] QSSGRhiResourceRegistry &resourceRegistry() { return m_resourceRegistry; }
+
     using Textures = QSet<QRhiTexture *>;
     using Meshes = QSet<QSSGRenderMesh *>;
 
@@ -1290,6 +1297,7 @@ public:
     QSSGRhiContextStats m_stats;
 
     QHash<QRhiTexture *, size_t> m_managedTextureRefs;
+    QSSGRhiResourceRegistry m_resourceRegistry;
     QSet<QSSGManagedRhiTexture *> m_managedTextureWrappers;
 
 private:

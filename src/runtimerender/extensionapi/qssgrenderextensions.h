@@ -20,6 +20,8 @@
 #include <ssg/qssgrendergraphobject.h>
 #include <ssg/qssgrhicontext.h>
 #include <QtCore/qobject.h>
+#include <QtCore/qcompare.h>
+#include <QtCore/qshareddata.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -28,6 +30,39 @@ class QSSGLayerRenderData;
 class QRhiTexture;
 class QRhiRenderBuffer;
 class QRhiBuffer;
+class QSSGRhiResourceHandlePrivate;
+QT_DECLARE_QESDP_SPECIALIZATION_DTOR_WITH_EXPORT(QSSGRhiResourceHandlePrivate, Q_QUICK3DRUNTIMERENDER_EXPORT)
+
+class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRhiResourceHandle
+{
+public:
+    QSSGRhiResourceHandle() noexcept;
+    ~QSSGRhiResourceHandle();
+    QSSGRhiResourceHandle(const QSSGRhiResourceHandle &other) noexcept;
+    QSSGRhiResourceHandle &operator=(const QSSGRhiResourceHandle &other) noexcept;
+    QSSGRhiResourceHandle(QSSGRhiResourceHandle &&other) noexcept = default;
+    QT_MOVE_ASSIGNMENT_OPERATOR_IMPL_VIA_PURE_SWAP(QSSGRhiResourceHandle)
+    void swap(QSSGRhiResourceHandle &other) noexcept { d.swap(other.d); }
+
+    [[nodiscard]] bool isValid() const noexcept;
+    [[nodiscard]] QRhiTexture *texture() const noexcept;
+    [[nodiscard]] QRhiBuffer *buffer() const noexcept;
+    [[nodiscard]] quint64 globalResourceId() const noexcept;
+
+private:
+    friend bool comparesEqual(const QSSGRhiResourceHandle &lhs, const QSSGRhiResourceHandle &rhs) noexcept
+    {
+        return lhs.globalResourceId() == rhs.globalResourceId();
+    }
+    Q_DECLARE_EQUALITY_COMPARABLE(QSSGRhiResourceHandle)
+
+    friend class QSSGRhiResourceHandlePrivate;
+    explicit QSSGRhiResourceHandle(QSSGRhiResourceHandlePrivate *dd) noexcept;
+
+    QExplicitlySharedDataPointer<QSSGRhiResourceHandlePrivate> d;
+};
+
+Q_DECLARE_SHARED(QSSGRhiResourceHandle)
 
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGFrameData
 {
@@ -64,8 +99,7 @@ public:
 
     Result getRenderResult(RenderResult id) const;
     Result getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const;
-    QRhiTexture *getShaderImageTexture(QSSGResourceId shaderImageId) const;
-    QRhiBuffer *getShaderStorageBuffer(QSSGResourceId storageBufferId) const;
+    [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId resourceId) const;
 
     qsizetype getAttachmentCount(QSSGResourceId userPassId) const;
 

@@ -1,15 +1,15 @@
 // Copyright (C) 2026 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
-// QSSGFrameData::getShaderImageTexture()/getShaderStorageBuffer() test.
+// QSSGFrameData::getRhiResource() test.
 //
 // A ComputePass writes two ShaderImages (differing in both size and format)
 // and two ShaderStorageBuffers (one provided by the extension itself, one
 // allocated by the engine). A ComputeResultExtension in the same View3D then
-// looks each one up by its resource id through QSSGFrameData's
-// getShaderImageTexture() and getShaderStorageBuffer(), which is how a C++
-// RenderExtension gets at the QRhiTexture/QRhiBuffer behind them, and checks
-// that every id resolved to the right resource. It also reads the provided
+// looks each one up by its resource id through
+// QSSGFrameData::getRhiResource(), which is how a C++ RenderExtension gets
+// at the QRhiTexture/QRhiBuffer behind them, and checks that every id
+// resolved to the right resource. It also reads the provided
 // buffer back to the CPU to confirm the handle really points at what the
 // compute shader wrote. computeresult_multiview.qml covers the same lookups
 // from a different View3D than the one running the pass.
@@ -60,7 +60,7 @@ Item {
 
         // Backed by a QRhiBuffer the probe extension creates and registers
         // itself, so the probe can compare the handle it gets back from
-        // getShaderStorageBuffer() against the one it handed in.
+        // getRhiResource() against the one it handed in.
         ShaderStorageBuffer {
             id: providedBufferRes
             bufferProvider: probe

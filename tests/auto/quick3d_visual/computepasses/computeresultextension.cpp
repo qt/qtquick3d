@@ -72,7 +72,7 @@ bool ComputeResultProbe::prepareData(QSSGFrameData &data)
         return true;
 
     // Provide the QRhiBuffer backing writtenBuffer, so that the handle
-    // getShaderStorageBuffer() returns for it can be compared for identity
+    // getRhiResource() returns for it can be compared for identity
     // instead of merely tested for non-null.
     if (!m_buffer) {
         QRhi *rhi = data.contextInterface()->rhiContext()->rhi();
@@ -94,10 +94,10 @@ void ComputeResultProbe::prepareRender(QSSGFrameData &data)
 {
     int checks = ComputeResultExtension::ProbeRan;
 
-    QRhiTexture *smallTex = data.getShaderImageTexture(resourceId(image));
-    QRhiTexture *wideTex = data.getShaderImageTexture(resourceId(wideImage));
-    QRhiBuffer *writtenBuf = data.getShaderStorageBuffer(resourceId(writtenBuffer));
-    QRhiBuffer *engineBuf = data.getShaderStorageBuffer(resourceId(engineBuffer));
+    QRhiTexture *smallTex = data.getRhiResource(resourceId(image)).texture();
+    QRhiTexture *wideTex = data.getRhiResource(resourceId(wideImage)).texture();
+    QRhiBuffer *writtenBuf = data.getRhiResource(resourceId(writtenBuffer)).buffer();
+    QRhiBuffer *engineBuf = data.getRhiResource(resourceId(engineBuffer)).buffer();
 
     if (smallTex) {
         checks |= ComputeResultExtension::ImageResolved;
@@ -129,7 +129,7 @@ void ComputeResultProbe::prepareRender(QSSGFrameData &data)
             checks |= ComputeResultExtension::BuffersAreDistinct;
     }
 
-    if (!data.getShaderImageTexture(QSSGResourceId::Invalid) && !data.getShaderStorageBuffer(QSSGResourceId::Invalid))
+    if (!data.getRhiResource(QSSGResourceId::Invalid).isValid())
         checks |= ComputeResultExtension::InvalidIdIsEmpty;
 
     if (data.contextInterface()->rhiContext()->rhi()->isFeatureSupported(QRhi::ReadBackNonUniformBuffer))
@@ -253,14 +253,14 @@ QByteArray ComputeResultExtension::describeMissingChecks(int passed, int expecte
         const char *name;
     } names[] = {
         { ProbeRan, "the probe extension never ran" },
-        { ImageResolved, "getShaderImageTexture() did not resolve image" },
+        { ImageResolved, "getRhiResource() did not resolve image" },
         { ImageSizeMatches, "image has the wrong pixel size" },
         { ImageFormatMatches, "image has the wrong format" },
-        { SecondImageResolved, "getShaderImageTexture() did not resolve wideImage" },
+        { SecondImageResolved, "getRhiResource() did not resolve wideImage" },
         { ImagesAreDistinct, "wideImage did not resolve to its own 32x4 R32UI texture" },
-        { WrittenBufferResolved, "getShaderStorageBuffer() did not resolve writtenBuffer" },
+        { WrittenBufferResolved, "getRhiResource() did not resolve writtenBuffer" },
         { ProvidedBufferIsOurs, "writtenBuffer is not the QRhiBuffer this extension registered" },
-        { EngineBufferResolved, "getShaderStorageBuffer() did not resolve engineBuffer" },
+        { EngineBufferResolved, "getRhiResource() did not resolve engineBuffer" },
         { BuffersAreDistinct, "engineBuffer and writtenBuffer resolved to the same buffer" },
         { InvalidIdIsEmpty, "an invalid id returned a texture or buffer" },
         { ReadbackCompleted, "the writtenBuffer readback never completed" },
@@ -276,5 +276,5 @@ QByteArray ComputeResultExtension::describeMissingChecks(int passed, int expecte
         if (missing & entry.bit)
             failures.append(entry.name);
     }
-    return QByteArrayLiteral("getShaderImageTexture()/getShaderStorageBuffer() checks failed: ") + failures.join(QByteArrayLiteral("; "));
+    return QByteArrayLiteral("getRhiResource() checks failed: ") + failures.join(QByteArrayLiteral("; "));
 }
