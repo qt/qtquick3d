@@ -36,6 +36,7 @@ class Q_QUICK3D_EXPORT QQuick3DDebugSettings : public QObject
     Q_PROPERTY(bool drawSceneCascadeIntersection READ drawSceneCascadeIntersection WRITE setDrawSceneCascadeIntersection NOTIFY drawSceneCascadeIntersectionChanged FINAL REVISION(6, 8))
     Q_PROPERTY(bool disableShadowCameraUpdate READ disableShadowCameraUpdate WRITE setDisableShadowCameraUpdate NOTIFY disableShadowCameraUpdateChanged FINAL REVISION(6, 8))
     Q_PROPERTY(bool drawCulledObjects READ drawCulledObjects WRITE setDrawCulledObjects NOTIFY drawCulledObjectsChanged FINAL REVISION(6, 11))
+    Q_PROPERTY(bool drawLevelsOfDetail READ drawLevelsOfDetail WRITE setDrawLevelsOfDetail NOTIFY drawLevelsOfDetailChanged FINAL REVISION(6, 13))
 
     QML_NAMED_ELEMENT(DebugSettings)
 public:
@@ -88,6 +89,9 @@ public:
     Q_REVISION(6, 11) bool drawCulledObjects() const;
     Q_REVISION(6, 11) void setDrawCulledObjects(bool newDrawCulledObjects);
 
+    Q_REVISION(6, 13) bool drawLevelsOfDetail() const;
+    Q_REVISION(6, 13) void setDrawLevelsOfDetail(bool newDrawLevelsOfDetail);
+
 Q_SIGNALS:
     void materialOverrideChanged();
     void wireframeEnabledChanged();
@@ -99,6 +103,7 @@ Q_SIGNALS:
     Q_REVISION(6, 8) void drawSceneCascadeIntersectionChanged();
     Q_REVISION(6, 8) void disableShadowCameraUpdateChanged();
     Q_REVISION(6, 11) void drawCulledObjectsChanged();
+    Q_REVISION(6, 13) void drawLevelsOfDetailChanged();
     void changed();
 
 private:
@@ -114,6 +119,7 @@ private:
     bool m_drawSceneCascadeIntersection = false;
     bool m_disableShadowCameraUpdate = false;
     bool m_drawCulledObjects = false;
+    bool m_drawLevelsOfDetail = false;
 };
 
 QT_END_NAMESPACE

@@ -1555,9 +1555,11 @@ void QQuick3DSceneRenderer::updateLayerNode(QSSGRenderLayer &layerNode,
         layerNode.drawSceneCascadeIntersection = debugSettings->drawSceneCascadeIntersection();
         layerNode.disableShadowCameraUpdate = debugSettings->disableShadowCameraUpdate();
         layerNode.drawCulledObjects = debugSettings->drawCulledObjects();
+        layerNode.drawLevelsOfDetail = debugSettings->drawLevelsOfDetail();
     } else {
         layerNode.debugMode = QSSGRenderLayer::MaterialDebugMode::None;
         layerNode.wireframeMode = false;
+        layerNode.drawLevelsOfDetail = false;
     }
 
     if (environment->fog() && environment->fog()->isEnabled()) {

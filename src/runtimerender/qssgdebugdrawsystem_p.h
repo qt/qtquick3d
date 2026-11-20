@@ -58,6 +58,8 @@ public:
     void setEnabled(bool v);
     [[nodiscard]] bool isEnabled() const { return Mode(modes) != Mode::None; }
 
+    [[nodiscard]] static QColor levelOfDetailColor(quint32 lod);
+
 private:
     friend class QSSGLayerRenderData;
 
@@ -90,7 +92,6 @@ private:
 
     // Internal helper functions
     [[nodiscard]] bool isEnabled(Mode mode) const { return ((ModeFlagT(mode) & modes) != 0); }
-    [[nodiscard]] static QColor levelOfDetailColor(quint32 lod);
     void debugNormals(QSSGBufferManager &bufferManager, const QSSGModelContext &theModelContext, const QSSGRenderSubset &theSubset, quint32 subsetLevelOfDetail, float lineLength);
 
     quint32 m_indexSize = 0;

@@ -151,6 +151,9 @@ draw all the instances in the range of
 \c instancingLodMin and \c instancingLodMax, also those outside the view of the
 camera.
 
+To see which level each model or instance is drawn with, set
+\l {DebugSettings::drawLevelsOfDetail}{DebugSettings.drawLevelsOfDetail}.
+
 \section1 Explicit Level of Detail
 
 The Explicit level of detail system is more flexible than the automatic

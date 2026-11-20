@@ -199,42 +199,14 @@ void QSSGDebugDrawSystem::generateBox(const BoundsData &bounds, QVector<VertexDa
     for (const QVector3D point : bounds.bounds.toQSSGBoxPoints())
         vertexArray.append({point, color});
 
-    indexArray.append(offset + 0);
-    indexArray.append(offset + 3);
-
-    indexArray.append(offset + 3);
-    indexArray.append(offset + 6);
-
-    indexArray.append(offset + 6);
-    indexArray.append(offset + 1);
-
-    indexArray.append(offset + 1);
-    indexArray.append(offset + 0);
-
-    indexArray.append(offset + 2);
-    indexArray.append(offset + 5);
-
-    indexArray.append(offset + 5);
-    indexArray.append(offset + 4);
-
-    indexArray.append(offset + 4);
-    indexArray.append(offset + 7);
-
-    indexArray.append(offset + 7);
-    indexArray.append(offset + 2);
-
-    indexArray.append(offset + 0);
-    indexArray.append(offset + 2);
-
-    indexArray.append(offset + 3);
-    indexArray.append(offset + 5);
-
-    indexArray.append(offset + 6);
-    indexArray.append(offset + 4);
-
-    indexArray.append(offset + 1);
-    indexArray.append(offset + 7);
-
+    // The corners are in the order of QSSGBounds3::toQSSGBoxPoints(): 0-3 the min z face, 4-7 the max z face.
+    static constexpr quint32 edges[12][2] = { {0, 1}, {1, 2}, {2, 3}, {3, 0},
+                                              {4, 5}, {5, 6}, {6, 7}, {7, 4},
+                                              {0, 4}, {1, 5}, {2, 6}, {3, 7} };
+    for (const auto &edge : edges) {
+        indexArray.append(offset + edge[0]);
+        indexArray.append(offset + edge[1]);
+    }
 }
 
 QColor QSSGDebugDrawSystem::levelOfDetailColor(quint32 lod)

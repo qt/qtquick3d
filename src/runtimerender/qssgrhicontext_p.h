@@ -937,6 +937,7 @@ struct QSSGRhiInstanceBufferData
         quint32 lastUsedFrame = 0; // QSSGRenderer::frameCount(), see releaseUnusedAutoLodData()
         bool culled = false;
         bool orthographic = false; // the camera the levels were built for
+        bool tinted = false;
         bool valid = false;
     };
     // One entry per subset, as subsets may have different LOD counts, and per layer, as each

@@ -1739,7 +1739,11 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
     const auto &bufferManager = contextInterface.bufferManager();
 
     const auto &debugDrawSystem = contextInterface.debugDrawSystem();
+    if (debugDrawSystem && layer.drawLevelsOfDetail)
+        debugDrawSystem->setEnabled(true);
     const bool maybeDebugDraw = debugDrawSystem && debugDrawSystem->isEnabled();
+    const bool debugDrawMeshLod = maybeDebugDraw
+            && (layer.drawLevelsOfDetail || debugDrawSystem->isEnabled(QSSGDebugDrawSystem::Mode::MeshLod));
 
     bool wasDirty = false;
 
@@ -1941,8 +1945,8 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                 const auto scale = QSSGUtils::mat44::getScale(globalTransform);
                 float modelScale = qMax(scale.x(), qMax(scale.y(), scale.z()));
                 QSSGBounds3 transformedBounds = theSubset.bounds;
+                transformedBounds.transform(globalTransform);
                 if (camerasView[0]->type != QSSGRenderGraphObject::Type::OrthographicCamera) {
-                    transformedBounds.transform(globalTransform);
                     if (maybeDebugDraw && debugDrawSystem->isEnabled(QSSGDebugDrawSystem::Mode::MeshLod))
                         debugDrawSystem->drawBounds(transformedBounds, QColor(Qt::red));
                     const QMatrix4x4 cameraGlobalTranform = getGlobalTransform(*camerasView[0]);
@@ -1993,8 +1997,8 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                 }
                 Q_ASSERT(currentLod >= -1);
                 subsetLevelOfDetail = currentLod + 1;
-                // There is no one level to show for the automatic per-instance LOD.
-                if (maybeDebugDraw && !autoInstanceLod && debugDrawSystem->isEnabled(QSSGDebugDrawSystem::Mode::MeshLod))
+                // The box would only cover the base mesh at the model transform, not the instances.
+                if (debugDrawMeshLod && !autoInstanceLod && !model.instanceTable)
                     debugDrawSystem->drawBounds(transformedBounds, QSSGDebugDrawSystem::levelOfDetailColor(subsetLevelOfDetail));
             }
 
@@ -2167,6 +2171,7 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                     // The camera the levels are selected for, see isLayerCamera.
                     const float lodDistMult = allCameras.first()->getLevelOfDetailMultiplier();
                     sr->usesAutoLod = true;
+                    sr->autoLodTint = layer.drawLevelsOfDetail;
                     sr->autoLodLevelCount = qMin(int(theSubset.lods.size()) + 1,
                                                  QSSGSubsetRenderable::MaxAutoLodLevels);
                     sr->autoLodThresholdFactor = 1.0f / (model.levelOfDetailBias * lodDistMult * lodThreshold);
@@ -3602,7 +3607,8 @@ static void distributeInstancesToLods(QSSGRhiInstanceBufferData::SubsetLodData &
                                       const QVector3D &cameraDirection,
                                       bool orthographic,
                                       QSpan<const float> lodDistancesSq,
-                                      const QSSGClippingFrustum *frustum)
+                                      const QSSGClippingFrustum *frustum,
+                                      bool tint)
 {
     constexpr int maxLevels = QSSGRhiInstanceBufferData::MaxAutoLodLevels;
     const int numLods = int(lodDistancesSq.size()) + 1;
@@ -3680,12 +3686,16 @@ static void distributeInstancesToLods(QSSGRhiInstanceBufferData::SubsetLodData &
     auto *dest = reinterpret_cast<QSSGRenderInstanceTableEntry *>(subsetLod.data.data());
     for (qsizetype instanceIndex = 0; instanceIndex < count; ++instanceIndex) {
         const quint8 level = levelOfInstance[instanceIndex];
-        if (level != culled) {
-            const qsizetype next = nextInstance[level]++;
-            dest[next] = instances[instanceIndex];
-            subsetLod.instanceIndices[next] = ranged ? sourceInstanceIndices[instanceIndex]
-                                                     : qint32(instanceIndex);
+        if (level == culled)
+            continue;
+        const qsizetype next = nextInstance[level]++;
+        dest[next] = instances[instanceIndex];
+        if (tint) {
+            const QVector4D c = QSSGUtils::color::sRGBToLinear(QSSGDebugDrawSystem::levelOfDetailColor(quint32(level)));
+            dest[next].color = QVector4D(c.toVector3D(), instances[instanceIndex].color.w());
         }
+        subsetLod.instanceIndices[next] = ranged ? sourceInstanceIndices[instanceIndex]
+                                                 : qint32(instanceIndex);
     }
     ++subsetLod.generation;
     subsetLod.instanceIndicesDirty = true;
@@ -4037,9 +4047,10 @@ void QSSGLayerRenderData::prepareAutoLodInstancing(QSSGRhiContext *rhiCtx,
     const bool cameraMoved = !orthographic
             && (!qFuzzyCompare(subsetLod.cameraPosition, cameraPosition)
                 || !qFuzzyCompare(subsetLod.cameraDirection, cameraDirection));
+    const bool tintChanged = subsetLod.tinted != renderable->autoLodTint;
 
     if (cameraMoved || projectionChanged || cullingChanged || vpChanged || tableChanged || levelsChanged
-        || distancesChanged || placementChanged || sourceChanged || !subsetLod.valid) {
+        || distancesChanged || placementChanged || sourceChanged || tintChanged || !subsetLod.valid) {
         const auto sourceInstances = ranged
                 ? instanceEntries(instanceData.lodData.constData(), instanceData.lodData.size(), modelContext.model.instanceLodCount)
                 : instanceEntries(table->constData(), table->dataSize(), table->count());
@@ -4047,7 +4058,8 @@ void QSSGLayerRenderData::prepareAutoLodInstancing(QSSGRhiContext *rhiCtx,
         // The rows in the table of the source instances, for INSTANCE_INDEX.
         const QSpan<const qint32> sourceInstanceIndices = ranged ? QSpan<const qint32>(instanceData.lodInstanceIndices) : QSpan<const qint32>();
         distributeInstancesToLods(subsetLod, rhiCtxD->m_autoLodLevelOfInstance, sourceInstances, sourceInstanceIndices, placement,
-                                  cameraPosition, cameraDirection, orthographic, lodDistancesSq, frustum);
+                                  cameraPosition, cameraDirection, orthographic, lodDistancesSq, frustum,
+                                  renderable->autoLodTint);
 
         // One buffer holds all the levels. The instances in view change as the camera moves, so
         // it grows with room to spare, up to the size of all the source instances, and only
@@ -4091,6 +4103,7 @@ void QSSGLayerRenderData::prepareAutoLodInstancing(QSSGRhiContext *rhiCtx,
         subsetLod.lodDistancesSq = lodDistancesSq;
         subsetLod.sourceGeneration = instanceData.generation;
         subsetLod.placement = placement;
+        subsetLod.tinted = renderable->autoLodTint;
         subsetLod.valid = true;
     }
 

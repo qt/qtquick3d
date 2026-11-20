@@ -290,6 +290,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderLayer : public QSSGRenderNode
     bool drawSceneCascadeIntersection = false;
     bool disableShadowCameraUpdate = false;
     bool drawCulledObjects = false;
+    bool drawLevelsOfDetail = false;
 
     // Would ideally be in QSSGLayerRenderData but it is created too late
     // so needs to be set here.

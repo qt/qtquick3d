@@ -349,5 +349,42 @@ void QQuick3DDebugSettings::setDrawCulledObjects(bool newDrawCulledObjects)
     update();
 }
 
+/*!
+    \qmlproperty bool QtQuick3D::DebugSettings::drawLevelsOfDetail
+    \since 6.13
+
+    Shows the level of detail each model is drawn with, as a color: white for
+    full detail, then red, green, blue, yellow, cyan and magenta for each
+    further reduction. After that, the colors repeat in darker shades, and
+    any further levels are dark gray.
+
+    A model is outlined by its bounding box in the color of its level. The
+    instances of an instanced model whose levels are
+    \l {instanced-lod}{chosen per instance} are instead tinted with the color
+    of their own level. The tint replaces the color of the instance, which is
+    multiplied with the material color, so a white base color shows it most
+    clearly. A custom material shows it only when its shader uses
+    \c INSTANCE_COLOR.
+
+    Only meshes that have levels of detail are shown.
+
+    The default value is \c false.
+
+    \sa {Qt Quick 3D Level of Detail}, Model::levelOfDetailBias
+*/
+bool QQuick3DDebugSettings::drawLevelsOfDetail() const
+{
+    return m_drawLevelsOfDetail;
+}
+
+void QQuick3DDebugSettings::setDrawLevelsOfDetail(bool newDrawLevelsOfDetail)
+{
+    if (m_drawLevelsOfDetail == newDrawLevelsOfDetail)
+        return;
+    m_drawLevelsOfDetail = newDrawLevelsOfDetail;
+    emit drawLevelsOfDetailChanged();
+    update();
+}
+
 QT_END_NAMESPACE
 

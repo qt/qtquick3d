@@ -364,6 +364,7 @@ public:
     quint32 indirectOffset = 0;
     quint32 indirectDrawCount = 0;
     quint32 indirectStride = 0;
+    bool autoLodTint = false;
     float opacity;
     const QSSGRenderGraphObject &material;
     QSSGRenderableImage *firstImage;
