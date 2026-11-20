@@ -117,6 +117,8 @@ private slots:
     void testNullResourcePropertiesAssignedLater();
     void testResourceSwap();
     void testImageSwapToAnotherShape();
+    void testBuiltinDetection_data();
+    void testBuiltinDetection();
 };
 
 void tst_QQuick3DComputePass::testCreation()
@@ -547,6 +549,70 @@ void tst_QQuick3DComputePass::testImageSwapToAnotherShape()
     QVERIFY(computeNode->isReady());
     QCOMPARE(findUniform(computeNode->computeShader, "myImage")->value.value<QSSGShaderImage>().image,
              imageNode(otherImage2D.data()));
+}
+
+void tst_QQuick3DComputePass::testBuiltinDetection_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<bool>("needsCamera");
+    QTest::addColumn<bool>("needsLights");
+
+    QTest::newRow("used") << QByteArray(R"(void MAIN()
+{
+    vec3 position = CAMERA_POSITION;
+    uint count = DIRECTIONAL_LIGHT_COUNT;
+}
+)") << true << true;
+    QTest::newRow("line comment") << QByteArray(R"(// Does not use CAMERA_POSITION or DIRECTIONAL_LIGHT_COUNT.
+void MAIN()
+{
+}
+)") << false << false;
+    QTest::newRow("block comment") << QByteArray(R"(void MAIN()
+{
+    /* CAMERA_POSITION
+       DIRECTIONAL_LIGHT_COUNT */
+}
+)") << false << false;
+    QTest::newRow("longer identifier") << QByteArray(R"(void MAIN()
+{
+    vec3 CAMERA_POSITION_OFFSET = vec3(0.0);
+    uint MAX_DIRECTIONAL_LIGHT_COUNT = 4u;
+}
+)") << false << false;
+}
+
+// The camera and light bindings are only added for the built-ins the shader
+// code uses: not for names in comments, nor for identifiers that merely
+// contain a built-in's name.
+void tst_QQuick3DComputePass::testBuiltinDetection()
+{
+    QFETCH(QByteArray, source);
+    QFETCH(bool, needsCamera);
+    QFETCH(bool, needsLights);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl shaderUrl = writeShader(dir, QStringLiteral("builtins.comp"), source);
+    QVERIFY(!shaderUrl.isEmpty());
+
+    QQmlEngine engine;
+    QScopedPointer<QQuick3DComputePass> pass(createResource<QQuick3DComputePass>(engine, "import QtQuick3D; ComputePass {}"));
+    QVERIFY(pass != nullptr);
+    pass->setComputeShader(shaderUrl);
+    QScopedPointer<QSSGRenderGraphObject> node(QQuick3DObjectPrivate::updateSpatialNode(pass.data(), nullptr));
+    QVERIFY(node != nullptr);
+    auto *computeNode = static_cast<QSSGRenderComputePass *>(node.data());
+
+    QRhiNullInitParams params;
+    std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::Null, &params));
+    QVERIFY(rhi);
+    QSSGRenderContextInterface context(rhi.get());
+    computeNode->finalizeShaders(context);
+
+    QVERIFY(computeNode->isReady());
+    QCOMPARE(computeNode->computeShader.needsCamera, needsCamera);
+    QCOMPARE(computeNode->computeShader.needsLights, needsLights);
 }
 
 QTEST_MAIN(tst_QQuick3DComputePass)
