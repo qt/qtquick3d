@@ -1869,8 +1869,7 @@ void tst_UserPasses::testUserPassDepthTexture_data()
 {
     QTest::addColumn<TextureFormat>("format");
 
-    // No Depth16 row: the D3D11 and D3D12 backends of QRhi create the shader
-    // resource view of a D16 texture as R16_FLOAT instead of R16_UNORM.
+    QTest::newRow("Depth16") << TextureFormat::Depth16;
     QTest::newRow("Depth24") << TextureFormat::Depth24;
     QTest::newRow("Depth32") << TextureFormat::Depth32;
     QTest::newRow("Depth24Stencil8") << TextureFormat::Depth24Stencil8;
