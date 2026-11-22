@@ -52,7 +52,7 @@ public:
 private:
     friend bool comparesEqual(const QSSGRhiResourceHandle &lhs, const QSSGRhiResourceHandle &rhs) noexcept
     {
-        return lhs.globalResourceId() == rhs.globalResourceId();
+        return lhs.d == rhs.d;
     }
     Q_DECLARE_EQUALITY_COMPARABLE(QSSGRhiResourceHandle)
 

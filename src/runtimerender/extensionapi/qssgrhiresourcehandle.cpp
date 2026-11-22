@@ -44,20 +44,25 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
 
     A scene resource keeps its QSSGResourceId while the renderer replaces the
     RHI resource behind it, for example when the size or format of a
-    ShaderImage changes. Each replacement is a new RHI resource with a new
-    globalResourceId(). Pass a QSSGResourceId to
+    ShaderImage changes. Pass a QSSGResourceId to
     \l QSSGFrameData::getRhiResource() to get the current RHI resource, and
-    use globalResourceId(), or compare handles, to find out whether it has
-    changed. The two ids are unrelated and cannot be converted into each
-    other.
+    compare the handle with one obtained earlier to find out whether the
+    resource has been replaced. A replacement is usually a new RHI resource
+    with a new globalResourceId(), but the renderer can also rebuild a
+    resource in place, for example with a new size, which keeps the
+    QRhiResource object and its globalResourceId(). The handles compare as
+    different in both cases. The two ids are unrelated and cannot be
+    converted into each other.
 
     \section1 Comparing handles
 
     Handles can be compared with \c{==} and \c{!=}. Two handles compare equal
-    if they refer to the same RHI resource, that is if they have the same
-    globalResourceId(). This is also the case when both handles are default
-    constructed, and when both refer to the same resource after it was
-    retired.
+    if they were obtained for the same RHI resource, without the renderer
+    replacing or rebuilding it in between. Copies of a handle compare equal,
+    also after the resource was retired, and so do two default constructed
+    handles. A handle obtained before the resource was rebuilt in place
+    compares unequal to one obtained after, even though both have the same
+    globalResourceId().
 
     \section1 Lifetime
 
@@ -65,9 +70,8 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
     resource alive. The renderer retires the resource when it replaces it,
     when the scene resource is destroyed, and when the window's graphics
     resources are released. From then on isValid() returns \c false and
-    texture() and buffer() return \nullptr. globalResourceId() keeps returning
-    the id of the retired resource, so a stored handle can still be compared
-    with a new one:
+    texture() and buffer() return \nullptr. A retired handle still compares
+    equal to its copies, so a stored handle can be compared with a new one:
 
     \code
     void MyExtension::prepareRender(QSSGFrameData &data)
@@ -158,9 +162,10 @@ QRhiBuffer *QSSGRhiResourceHandle::buffer() const noexcept
     Unlike the address of the QRhiResource, a globalResourceId() is unique
     across all QRhi instances and is never given to another RHI resource.
 
-    The globalResourceId() is kept after the handle becomes invalid, so a
-    stored handle can be compared with a new one to find out whether the
-    resource was replaced.
+    The globalResourceId() is kept after the handle becomes invalid. To find
+    out whether the resource was replaced, compare handles rather than ids,
+    since a resource the renderer rebuilds in place keeps its
+    globalResourceId().
 
     \sa {Scene resources and RHI resources}
 */

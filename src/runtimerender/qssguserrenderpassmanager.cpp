@@ -116,7 +116,7 @@ void QSSGUserRenderPassManager::resetForFrame()
     m_userPassSlotsUsed = 0;
 }
 
-void QSSGUserRenderPassManager::releaseAll()
+void QSSGUserRenderPassManager::releaseAll(QSSGRhiResourceRegistry *registry)
 {
     m_scheduledUserPasses.clear();
     m_subPassScheduleWarned.clear();
@@ -128,17 +128,17 @@ void QSSGUserRenderPassManager::releaseAll()
     //       QSSGAllocateTexture command, stays alive until that reference is gone; the
     //       QSSGRhiContext deletes it once the last reference is dropped.
     for (auto &rt : m_renderPassRenderTargets)
-        rt->invalidate();
+        rt->invalidate(registry);
 
     m_renderPassRenderTargets.clear();
 }
 
-void QSSGUserRenderPassManager::releaseUserPass(const QSSGRenderUserPassBase *pass)
+void QSSGUserRenderPassManager::releaseUserPass(const QSSGRenderUserPassBase *pass, QSSGRhiResourceRegistry *registry)
 {
     if (pass->type == QSSGRenderGraphObject::Type::RenderPass) {
         auto upass = static_cast<const QSSGRenderUserPass*>(pass);
         if (auto rt = m_renderPassRenderTargets.take(upass))
-            rt->invalidate();
+            rt->invalidate(registry);
     }
     m_subPassScheduleWarned.remove(pass);
 }

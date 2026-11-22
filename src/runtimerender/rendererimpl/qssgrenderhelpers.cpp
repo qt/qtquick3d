@@ -5,6 +5,7 @@
 
 #include "qssgdebugdrawsystem_p.h"
 #include "qssgrenderhelpers_p.h"
+#include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 
 #include "qssgrenderer_p.h"
 #include "qssglayerrenderdata_p.h"
@@ -2148,6 +2149,7 @@ bool RenderHelpers::rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
                                         quint8 viewCount)
 {
     QRhi *rhi = rhiCtx->rhi();
+    QSSGRhiResourceRegistry &registry = QSSGRhiContextPrivate::get(rhiCtx)->resourceRegistry();
     bool needsBuild = false;
 
     if (!renderableTex->texture) {
@@ -2159,6 +2161,8 @@ bool RenderHelpers::rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
             renderableTex->texture = rhi->newTextureArray(QRhiTexture::RGBA8, viewCount, size, 1, flags);
         needsBuild = true;
     } else if (renderableTex->texture->pixelSize() != size) {
+        // Rebuilt in place, which counts as a replacement for the handles.
+        registry.retire(renderableTex->texture);
         renderableTex->texture->setPixelSize(size);
         needsBuild = true;
     }
@@ -2166,7 +2170,7 @@ bool RenderHelpers::rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
     if (needsBuild) {
         if (!renderableTex->texture->create()) {
             qWarning("Failed to build ambient occlusion texture (size %dx%d)", size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         renderableTex->resetRenderTarget();
@@ -2180,7 +2184,7 @@ bool RenderHelpers::rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
         renderableTex->rt->setRenderPassDescriptor(renderableTex->rpDesc);
         if (!renderableTex->rt->create()) {
             qWarning("Failed to build render target for ambient occlusion texture");
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
     }
@@ -2269,6 +2273,7 @@ bool RenderHelpers::rhiPrepareScreenTexture(QSSGRhiContext *rhiCtx,
                                             quint8 viewCount)
 {
     QRhi *rhi = rhiCtx->rhi();
+    QSSGRhiResourceRegistry &registry = QSSGRhiContextPrivate::get(rhiCtx)->resourceRegistry();
     bool needsBuild = false;
     QRhiTexture::Flags flags = QRhiTexture::RenderTarget;
     if (wantsMips)
@@ -2282,6 +2287,8 @@ bool RenderHelpers::rhiPrepareScreenTexture(QSSGRhiContext *rhiCtx,
             renderableTex->texture = rhi->newTextureArray(QRhiTexture::RGBA8, viewCount, size, 1, flags);
         needsBuild = true;
     } else if (renderableTex->texture->pixelSize() != size) {
+        // Rebuilt in place, which counts as a replacement for the handles.
+        registry.retire(renderableTex->texture);
         renderableTex->texture->setPixelSize(size);
         needsBuild = true;
     }
@@ -2294,9 +2301,13 @@ bool RenderHelpers::rhiPrepareScreenTexture(QSSGRhiContext *rhiCtx,
         needsBuild = true;
     } else {
         if (renderableTex->depthStencil && renderableTex->depthStencil->pixelSize() != size) {
+            // Rebuilt in place, which counts as a replacement for the handles.
+            registry.retire(renderableTex->depthStencil);
             renderableTex->depthStencil->setPixelSize(size);
             needsBuild = true;
         } else if (renderableTex->depthTexture && renderableTex->depthTexture->pixelSize() != size) {
+            // Rebuilt in place, which counts as a replacement for the handles.
+            registry.retire(renderableTex->depthTexture);
             renderableTex->depthTexture->setPixelSize(size);
             needsBuild = true;
         }
@@ -2305,18 +2316,18 @@ bool RenderHelpers::rhiPrepareScreenTexture(QSSGRhiContext *rhiCtx,
     if (needsBuild) {
         if (!renderableTex->texture->create()) {
             qWarning("Failed to build screen texture (size %dx%d)", size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         if (renderableTex->depthStencil && !renderableTex->depthStencil->create()) {
             qWarning("Failed to build depth-stencil buffer for screen texture (size %dx%d)",
                      size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         } else if (renderableTex->depthTexture && !renderableTex->depthTexture->create()) {
             qWarning("Failed to build depth-stencil texture array (multiview) for screen texture (size %dx%d)",
                      size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         renderableTex->resetRenderTarget();
@@ -2334,7 +2345,7 @@ bool RenderHelpers::rhiPrepareScreenTexture(QSSGRhiContext *rhiCtx,
         renderableTex->rt->setRenderPassDescriptor(renderableTex->rpDesc);
         if (!renderableTex->rt->create()) {
             qWarning("Failed to build render target for screen texture");
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
     }
@@ -2846,6 +2857,7 @@ bool RenderHelpers::rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,
                                            int samples)
 {
     QRhi *rhi = rhiCtx->rhi();
+    QSSGRhiResourceRegistry &registry = QSSGRhiContextPrivate::get(rhiCtx)->resourceRegistry();
     bool needsBuild = false;
 
     if (!renderableTex->texture) {
@@ -2860,6 +2872,8 @@ bool RenderHelpers::rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,
             renderableTex->texture = rhiCtx->rhi()->newTextureArray(format, viewCount, size, 1, QRhiTexture::RenderTarget);
         needsBuild = true;
     } else if (renderableTex->texture->pixelSize() != size) {
+        // Rebuilt in place, which counts as a replacement for the handles.
+        registry.retire(renderableTex->texture);
         renderableTex->texture->setPixelSize(size);
         needsBuild = true;
     }
@@ -2868,7 +2882,7 @@ bool RenderHelpers::rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,
         if (!renderableTex->texture->create()) {
             qWarning("Failed to build depth texture (size %dx%d, format %d)",
                      size.width(), size.height(), int(renderableTex->texture->format()));
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         renderableTex->resetRenderTarget();
@@ -2880,7 +2894,7 @@ bool RenderHelpers::rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,
         renderableTex->rt->setRenderPassDescriptor(renderableTex->rpDesc);
         if (!renderableTex->rt->create()) {
             qWarning("Failed to build render target for depth texture");
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
     }
@@ -4127,12 +4141,15 @@ bool RenderHelpers::rhiPrepareMotionVectorTexture(QSSGRhiContext *rhiCtx,
                                    const QSize &size,
                                    QSSGRhiRenderableTexture *renderableTex){
     QRhi *rhi = rhiCtx->rhi();
+    QSSGRhiResourceRegistry &registry = QSSGRhiContextPrivate::get(rhiCtx)->resourceRegistry();
     bool needsBuild = false;
     QRhiTexture::Flags flags = QRhiTexture::RenderTarget;
     if (!renderableTex->texture) {
         renderableTex->texture = rhi->newTexture(QRhiTexture::RGBA16F, size, 1, flags);
         needsBuild = true;
     } else if (renderableTex->texture->pixelSize() != size) {
+        // Rebuilt in place, which counts as a replacement for the handles.
+        registry.retire(renderableTex->texture);
         renderableTex->texture->setPixelSize(size);
         needsBuild = true;
     }
@@ -4142,6 +4159,8 @@ bool RenderHelpers::rhiPrepareMotionVectorTexture(QSSGRhiContext *rhiCtx,
         needsBuild = true;
     } else {
         if (renderableTex->depthStencil && renderableTex->depthStencil->pixelSize() != size) {
+            // Rebuilt in place, which counts as a replacement for the handles.
+            registry.retire(renderableTex->depthStencil);
             renderableTex->depthStencil->setPixelSize(size);
             needsBuild = true;
         }
@@ -4150,13 +4169,13 @@ bool RenderHelpers::rhiPrepareMotionVectorTexture(QSSGRhiContext *rhiCtx,
     if (needsBuild) {
         if (!renderableTex->texture->create()) {
             qWarning("Failed to build motionvector texture (size %dx%d)", size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         if (renderableTex->depthStencil && !renderableTex->depthStencil->create()) {
             qWarning("Failed to build depth-stencil buffer for motionvector texture (size %dx%d)",
                      size.width(), size.height());
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
         renderableTex->resetRenderTarget();
@@ -4171,7 +4190,7 @@ bool RenderHelpers::rhiPrepareMotionVectorTexture(QSSGRhiContext *rhiCtx,
         renderableTex->rt->setRenderPassDescriptor(renderableTex->rpDesc);
         if (!renderableTex->rt->create()) {
             qWarning("Failed to build render target for motionvector texture");
-            renderableTex->reset();
+            renderableTex->reset(&registry);
             return false;
         }
     }

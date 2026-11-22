@@ -5,6 +5,7 @@
 
 
 #include "qssglayerrenderdata_p.h"
+#include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderlight_p.h>
@@ -2598,8 +2599,9 @@ void QSSGLayerRenderData::prepareForRender()
     }
     if (layer.oitMethodDirty) {
         oitRenderContext.reset();
+        QSSGRhiResourceRegistry *registry = &QSSGRhiContextPrivate::get(rhiCtx.get())->resourceRegistry();
         for (auto &renderResult : renderResults)
-            renderResult.reset();
+            renderResult.reset(registry);
     }
 
     layerPrepResult.flags.setRequiresDepthTexture(requiresDepthTexture);
@@ -3295,13 +3297,17 @@ QSSGLayerRenderData::QSSGLayerRenderData(QSSGRenderLayer &inLayer, QSSGRenderer 
 
 QSSGLayerRenderData::~QSSGLayerRenderData()
 {
+    QSSGRhiResourceRegistry *registry = nullptr;
+    if (const auto &rhiCtx = renderer->contextInterface()->rhiContext())
+        registry = &QSSGRhiContextPrivate::get(rhiCtx.get())->resourceRegistry();
+
     for (auto &renderResult : renderResults)
-        renderResult.reset();
+        renderResult.reset(registry);
     oitRenderContext.reset();
     computeLightContext.reset();
 
     if (userRenderPassManager)
-        userRenderPassManager->releaseAll();
+        userRenderPassManager->releaseAll(registry);
 
     // Draw call data for content rendered by this layer is keyed on the pass
     // objects owned here; release those entries now so content that outlives

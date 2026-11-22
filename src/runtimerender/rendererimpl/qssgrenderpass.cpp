@@ -6,6 +6,7 @@
 #include "qssgrenderpass_p.h"
 #include "qssgrhiquadrenderer_p.h"
 #include "qssglayerrenderdata_p.h"
+#include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 #include "qssgrendercontextcore.h"
 #include "qssgdebugdrawsystem_p.h"
 #include "extensionapi/qssgrenderextensions.h"
@@ -667,6 +668,7 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
     shaderFeatures.set(QSSGShaderFeatures::Feature::NormalPass, true);
 
     normalTexture = data.getRenderResult(QSSGRenderResult::Key::NormalTexture);
+    QSSGRhiResourceRegistry &registry = QSSGRhiContextPrivate::get(rhiCtx.get())->resourceRegistry();
 
     const QSize size = layerPrepResult.textureDimensions();
     bool needsBuild = false;
@@ -681,6 +683,8 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         needsBuild = true;
         normalTexture->texture->setName(QByteArrayLiteral("Normal texture"));
     } else if (normalTexture->texture->pixelSize() != size) {
+        // Rebuilt in place, which counts as a replacement for the handles.
+        registry.retire(normalTexture->texture);
         normalTexture->texture->setPixelSize(size);
         needsBuild = true;
     }
@@ -689,6 +693,7 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         normalTexture->depthStencil = rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size);
         needsBuild = true;
     } else if (normalTexture->depthStencil->pixelSize() != size) {
+        registry.retire(normalTexture->depthStencil);
         normalTexture->depthStencil->setPixelSize(size);
         needsBuild = true;
     }
@@ -697,14 +702,14 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         if (!normalTexture->texture->create()) {
             qWarning("Failed to build normal texture (size %dx%d, format %d)",
                      size.width(), size.height(), int(normalTexture->texture->format()));
-            normalTexture->reset();
+            normalTexture->reset(&registry);
             return;
         }
 
         if (!normalTexture->depthStencil->create()) {
             qWarning("Failed to build depth-stencil buffer for normal texture (size %dx%d)",
                      size.width(), size.height());
-            normalTexture->reset();
+            normalTexture->reset(&registry);
             return;
         }
 
@@ -721,7 +726,7 @@ void NormalPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         normalTexture->rt->setRenderPassDescriptor(normalTexture->rpDesc);
         if (!normalTexture->rt->create()) {
             qWarning("Failed to build render target for normal texture");
-            normalTexture->reset();
+            normalTexture->reset(&registry);
             return;
         }
     }
@@ -1318,13 +1323,14 @@ void SkyMaterialBackgroundPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRend
 
         offscreenTexture = data.getRenderResult(QSSGRenderResult::Key::SkyMaterialBackgroundTexture);
         QSSGRhiRenderableTexture *tex = offscreenTexture;
+        QSSGRhiResourceRegistry *registry = &QSSGRhiContextPrivate::get(rhiCtx.get())->resourceRegistry();
         if (!tex->texture || tex->texture->pixelSize() != targetSize || tex->texture->arraySize() != wantArraySize) {
-            tex->reset();
+            tex->reset(registry);
             tex->texture = multiView ? rhi->newTextureArray(QRhiTexture::RGBA16F, viewCount, targetSize, 1, QRhiTexture::RenderTarget)
                                      : rhi->newTexture(QRhiTexture::RGBA16F, targetSize, 1, QRhiTexture::RenderTarget);
             if (!tex->texture->create()) {
                 qWarning("Failed to build SkyMaterial screen-space background texture");
-                tex->reset();
+                tex->reset(registry);
                 offscreenTexture = nullptr;
                 return;
             }
@@ -1338,7 +1344,7 @@ void SkyMaterialBackgroundPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRend
             tex->rt->setRenderPassDescriptor(tex->rpDesc);
             if (!tex->rt->create()) {
                 qWarning("Failed to build SkyMaterial screen-space background render target");
-                tex->reset();
+                tex->reset(registry);
                 offscreenTexture = nullptr;
                 return;
             }
@@ -2617,7 +2623,7 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
         }
 
         if (needsBuild) {
-            renderTarget->reset();
+            renderTarget->reset(&QSSGRhiContextPrivate::get(rhiCtx.get())->resourceRegistry());
 
             QRhiTextureRenderTargetDescription rtDesc;
 

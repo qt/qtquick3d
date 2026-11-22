@@ -63,14 +63,14 @@ public:
 
     const UserPassSet &scheduledUserPasses() const { return m_scheduledUserPasses; }
 
-    void releaseAll();
+    void releaseAll(QSSGRhiResourceRegistry *registry);
 
     static constexpr size_t maxUserPassSlots() { return 16; }
     qsizetype acquireUserPassSlot();
 
     void resetForFrame();
     // Releases what the manager holds for a pass that is going away.
-    void releaseUserPass(const QSSGRenderUserPassBase *pass);
+    void releaseUserPass(const QSSGRenderUserPassBase *pass, QSSGRhiResourceRegistry *registry);
 
 private:
     Q_DISABLE_COPY_MOVE(QSSGUserRenderPassManager)

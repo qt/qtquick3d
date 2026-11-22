@@ -791,7 +791,8 @@ public:
     bool isValid() const { return (textures.size() > 0) && rt && rpDesc; }
 
     void resetRenderTarget();
-    void reset();
+    // Retires the handle for the depth-stencil in registry, if any.
+    void reset(QSSGRhiResourceRegistry *registry);
 
 private:
     friend class QSSGUserRenderPassManager;
@@ -803,7 +804,8 @@ private:
         DepthTextureDirty = 0x4,
     };
 
-    void invalidate();
+    void invalidate(QSSGRhiResourceRegistry *registry);
+    void releaseDepthStencil(QSSGRhiResourceRegistry *registry);
 
     using DirtyT = std::underlying_type_t<Dirty>;
 
@@ -819,7 +821,7 @@ private:
 
 using QSSGRhiRenderableTextureV2Ptr = std::shared_ptr<QSSGRhiRenderableTextureV2>;
 
-struct QSSGRhiRenderableTexture
+struct Q_AUTOTEST_EXPORT QSSGRhiRenderableTexture
 {
     QRhiTexture *texture = nullptr;
     QRhiRenderBuffer *depthStencil = nullptr;
@@ -833,13 +835,9 @@ struct QSSGRhiRenderableTexture
         delete rpDesc;
         rpDesc = nullptr;
     }
-    void reset() {
-        resetRenderTarget();
-        delete texture;
-        delete depthStencil;
-        delete depthTexture;
-        *this = QSSGRhiRenderableTexture();
-    }
+    // Retires the handles for the textures and the depth-stencil in
+    // registry, if any, and releases them with deleteLater().
+    void reset(QSSGRhiResourceRegistry *registry);
 };
 
 struct QSSGRhiSortData
@@ -1189,7 +1187,7 @@ class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRhiContextPrivate
 public:
     // The records for the QSSGRhiResourceHandles given out for the resources
     // of this context. Retire a resource here before releasing or replacing
-    // it.
+    // it, including when it is rebuilt in place with a new size.
     [[nodiscard]] QSSGRhiResourceRegistry &resourceRegistry() { return m_resourceRegistry; }
 
     using Textures = QSet<QRhiTexture *>;

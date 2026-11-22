@@ -1528,6 +1528,7 @@ bool QSSGRhiContextPrivate::derefManagedTexture(QRhiTexture *texture)
         it.value() -= 1;
     } else {
         m_managedTextureRefs.erase(it);
+        m_resourceRegistry.retire(texture);
         // The frame being recorded may still reference the texture, so
         // deleteLater() keeps it alive until that frame is submitted.
         texture->deleteLater();
@@ -2206,13 +2207,16 @@ void QSSGRhiRenderableTextureV2::setDescription(QSSGRhiContext &rhiCtx, QRhiText
 
     if (rtDesc.depthTexture()) {
         depthTexture = rhiCtxD->create(rtDesc.depthTexture());
-        depthStencil.reset();
+        releaseDepthStencil(&rhiCtxD->resourceRegistry());
     } else if (rtDesc.depthStencilBuffer()) {
-        depthStencil.reset(rtDesc.depthStencilBuffer());
+        if (depthStencil.get() != rtDesc.depthStencilBuffer()) {
+            releaseDepthStencil(&rhiCtxD->resourceRegistry());
+            depthStencil.reset(rtDesc.depthStencilBuffer());
+        }
         depthTexture.invalidate();
     } else {
         depthTexture.invalidate();
-        depthStencil = nullptr;
+        releaseDepthStencil(&rhiCtxD->resourceRegistry());
     }
 
     dirty = ColorTextureDirty | DepthTextureDirty | DepthStencilDirty;
@@ -2235,7 +2239,7 @@ void QSSGRhiRenderableTextureV2::resetRenderTarget()
     rpDesc.reset();
 }
 
-void QSSGRhiRenderableTextureV2::reset()
+void QSSGRhiRenderableTextureV2::reset(QSSGRhiResourceRegistry *registry)
 {
     if (rt)
         rt->setDescription({/* empty */});
@@ -2246,16 +2250,43 @@ void QSSGRhiRenderableTextureV2::reset()
     // context releases a texture once its last reference is gone.
     textures.clear();
 
-    depthStencil = nullptr;
+    releaseDepthStencil(registry);
     depthTexture.invalidate();
 }
 
 // Called by the user render pass manager when the layer owning the render
 // target goes away. Drops the references this render target holds to the
 // textures; the context releases a texture once its last reference is gone.
-void QSSGRhiRenderableTextureV2::invalidate()
+void QSSGRhiRenderableTextureV2::invalidate(QSSGRhiResourceRegistry *registry)
 {
-    reset();
+    reset(registry);
+}
+
+// The depth-stencil is owned here rather than by the context, so it is
+// released here, with deleteLater() so a pointer obtained from a handle earlier
+// in the frame stays usable until the end of the frame.
+void QSSGRhiRenderableTextureV2::releaseDepthStencil(QSSGRhiResourceRegistry *registry)
+{
+    if (!depthStencil)
+        return;
+    if (registry)
+        registry->retire(depthStencil.get());
+    depthStencil.release()->deleteLater();
+}
+
+void QSSGRhiRenderableTexture::reset(QSSGRhiResourceRegistry *registry)
+{
+    resetRenderTarget();
+    for (QRhiResource *resource : { static_cast<QRhiResource *>(texture),
+                                    static_cast<QRhiResource *>(depthStencil),
+                                    static_cast<QRhiResource *>(depthTexture) }) {
+        if (!resource)
+            continue;
+        if (registry)
+            registry->retire(resource);
+        resource->deleteLater();
+    }
+    *this = QSSGRhiRenderableTexture();
 }
 
 QSSGManagedRhiTexture::QSSGManagedRhiTexture(QSSGRhiContextPrivate &rhiCtxD, QRhiTexture *texture, Private)

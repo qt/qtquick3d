@@ -11,6 +11,8 @@
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhicontext_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderhelpers_p.h>
 
 class DummyExtension : public QSSGRenderExtension
 {
@@ -44,6 +46,8 @@ private Q_SLOTS:
     void extensionTexture();
     void extensionResultRegisteredAfterRelease();
     void extensionResultFromRenderer();
+    void renderResultRebuilt();
+    void managedTextureReleased();
     void contextTeardown();
 
 private:
@@ -51,6 +55,7 @@ private:
     QRhiTexture *newProviderTexture();
 
     QSSGBufferManager &bufferManager() { return *m_rci->bufferManager(); }
+    QSSGRhiContextPrivate &rhiContext() { return *QSSGRhiContextPrivate::get(m_rci->rhiContext().get()); }
 
     std::unique_ptr<QRhi> m_rhi;
     std::shared_ptr<QSSGRenderContextInterface> m_rci;
@@ -494,6 +499,62 @@ void tst_QSSGRhiResourceHandle::extensionResultFromRenderer()
     bufferManager().registerExtensionResult(extension, own, Ownership::Renderer);
     bufferManager().registerExtensionResult(extension, own, Ownership::Renderer);
     QCOMPARE(bufferManager().storageBufferRhiResource(provided, false).buffer(), own);
+}
+
+void tst_QSSGRhiResourceHandle::renderResultRebuilt()
+{
+#ifdef QT_BUILD_INTERNAL
+    QSSGRhiResourceRegistry &registry = rhiContext().resourceRegistry();
+    QSSGRhiContext *rhiCtx = m_rci->rhiContext().get();
+
+    QSSGRhiRenderableTexture result;
+    QVERIFY(RenderHelpers::rhiPrepareAoTexture(rhiCtx, QSize(4, 4), &result, 1));
+    QRhiTexture *texture = result.texture;
+    const QSSGRhiResourceHandle before = registry.handle(texture);
+    QVERIFY(before.isValid());
+
+    // The same size keeps the texture and the handle.
+    QVERIFY(RenderHelpers::rhiPrepareAoTexture(rhiCtx, QSize(4, 4), &result, 1));
+    QVERIFY(before.isValid());
+    QVERIFY(registry.handle(texture) == before);
+
+    // A new size rebuilds the texture in place: the object and its id stay
+    // the same, but the handle is retired and a new one compares unequal.
+    QVERIFY(RenderHelpers::rhiPrepareAoTexture(rhiCtx, QSize(8, 8), &result, 1));
+    QCOMPARE(result.texture, texture);
+    QVERIFY(!before.isValid());
+    const QSSGRhiResourceHandle after = registry.handle(texture);
+    QVERIFY(after.isValid());
+    QCOMPARE(after.globalResourceId(), before.globalResourceId());
+    QVERIFY(after != before);
+    QCOMPARE(after.texture()->pixelSize(), QSize(8, 8));
+
+    // Resetting the result retires the handle.
+    result.reset(&registry);
+    QVERIFY(!after.isValid());
+    QCOMPARE(result.texture, nullptr);
+#else
+    QSKIP("Requires a developer build");
+#endif
+}
+
+void tst_QSSGRhiResourceHandle::managedTextureReleased()
+{
+    QSSGRhiResourceRegistry &registry = rhiContext().resourceRegistry();
+    QRhiTexture *texture = newProviderTexture();
+    QVERIFY(texture);
+
+    // The context deletes a managed texture when the last reference to it is
+    // dropped, which retires the handle.
+    auto first = std::make_unique<QSSGManagedRhiTexture>(rhiContext().create(texture));
+    auto second = std::make_unique<QSSGManagedRhiTexture>(*first);
+    const QSSGRhiResourceHandle handle = registry.handle(texture);
+    QVERIFY(handle.isValid());
+
+    first.reset();
+    QVERIFY(handle.isValid());
+    second.reset();
+    QVERIFY(!handle.isValid());
 }
 
 void tst_QSSGRhiResourceHandle::contextTeardown()

@@ -95,10 +95,10 @@ void rhiRenderNormalPass(QSSGRhiContext *rhiCtx, const QSSGRhiGraphicsPipelineSt
                          const QSSGRenderableObjectList &sortedOpaqueObjects,
                          bool *needsSetViewport);
 
-bool rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
-                         const QSize &size,
-                         QSSGRhiRenderableTexture *renderableTex,
-                         quint8 viewCount);
+Q_AUTOTEST_EXPORT bool rhiPrepareAoTexture(QSSGRhiContext *rhiCtx,
+                                           const QSize &size,
+                                           QSSGRhiRenderableTexture *renderableTex,
+                                           quint8 viewCount);
 
 void rhiRenderAoTexture(QSSGRhiContext *rhiCtx,
                         QSSGPassKey passKey,

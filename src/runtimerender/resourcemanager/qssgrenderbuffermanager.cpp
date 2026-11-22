@@ -1882,7 +1882,7 @@ void QSSGBufferManager::releaseUserRenderPass(const QSSGRenderUserPassBase &upas
     for (const auto &wmptr : std::as_const(userRenderPassManagers)) {
         if (const auto &mng = wmptr.lock()) {
             mng->unscheduleUserPass(&upass);
-            mng->releaseUserPass(&upass);
+            mng->releaseUserPass(&upass, &resourceRegistry());
             activeManagers.push_back(wmptr);
         }
     }
