@@ -71,6 +71,10 @@ public:
     void retireIfReplaced(const QRhiResource *resource);
     void retireAll();
 
+    // Whether a handle has been given out for the resource and the resource
+    // has not been retired since.
+    [[nodiscard]] bool contains(const QRhiResource *resource) const { return m_records.contains(resource); }
+
 private:
     template<typename T>
     QSSGRhiResourceHandle handleImpl(T *resource);

@@ -26,6 +26,7 @@
 #include <QtQuick3DRuntimeRender/private/qssguserrenderpassmanager_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderuserpass_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
+#include <ssg/qssgrenderhelpers.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
 
 #include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
@@ -164,6 +165,9 @@ public:
     void releaseTextureData(const QSSGRenderTextureData *data);
     void releaseTextureData(const CustomImageCacheKey &key);
     void releaseExtensionResult(const QSSGRenderExtension &rext);
+    // Called when the frame has ended and the resources released with
+    // deleteLater() during it are gone.
+    void frameEnded();
     void releaseUserRenderPass(const QSSGRenderUserPassBase &upass);
     void releaseBuffer(const QSSGRenderBuffer &buffer);
     void releaseRenderImage(const QSSGRenderImage &image);
@@ -179,8 +183,11 @@ public:
     static QSSGMesh::Mesh loadMeshData(const QSSGRenderPath &inSourcePath);
     QSSGMesh::Mesh loadMeshData(const QSSGRenderGeometry *geometry);
 
-    void registerExtensionResult(const QSSGRenderExtension &extensions, QRhiTexture *texture);
-    void registerExtensionResult(const QSSGRenderExtension &extensions, QRhiBuffer *buffer);
+    using ExtensionResultOwnership = QSSGRenderExtensionHelpers::ResultOwnership;
+    void registerExtensionResult(const QSSGRenderExtension &extensions, QRhiTexture *texture,
+                                 ExtensionResultOwnership ownership = ExtensionResultOwnership::Extension);
+    void registerExtensionResult(const QSSGRenderExtension &extensions, QRhiBuffer *buffer,
+                                 ExtensionResultOwnership ownership = ExtensionResultOwnership::Extension);
 
     static QRhiTexture::Format toRhiFormat(const QSSGRenderTextureFormat format);
     static bool createEnvironmentMap(QSSGRhiContext *context,
@@ -248,6 +255,15 @@ private:
     QHash<QSGTexture *, ImageData> qsgImageMap;                 // Textures (from Qt Quick)
     QHash<const QSSGRenderExtension *, ImageData> renderExtensionTexture; // Textures (from QQuick3DRenderExtension)
     QHash<const QSSGRenderExtension *, QRhiBuffer*> renderExtensionBuffer; // Buffers (from QQuick3DRenderExtension)
+    // The textures and buffers in renderExtensionTexture and
+    // renderExtensionBuffer that were registered with renderer ownership.
+    QSet<QRhiResource *> ownedExtensionResources;
+    // The resources of ownedExtensionResources released with deleteLater()
+    // during the frame being recorded, which QRhi deletes when the frame ends,
+    // mapped to their globalResourceId(). A pointer here only refers to the
+    // same resource while the id matches, since the address can be reused once
+    // the resource is deleted.
+    QHash<QRhiResource *, quint64> releasedExtensionResources;
     QHash<std::pair<QSSGRenderPath, QString>, MeshData> meshMap; // Meshes (specififed by path)
     QHash<std::pair<QSSGRenderGeometry *, QString>, MeshData> customMeshMap; // Meshes (QQuick3DGeometry)
     QHash<const QSSGRenderBuffer*, QRhiBuffer *> renderBuffers;
@@ -256,6 +272,13 @@ private:
     // for renderImages, renderBuffers and renderExtensionBuffer. Retire a
     // resource there before releasing or replacing it.
     QSSGRhiResourceRegistry &resourceRegistry() const;
+    void releaseRhiResource(QRhiResource *resource);
+    void releaseExtensionResource(QRhiResource *resource);
+    bool canRegisterExtensionResult(const QSSGRenderExtension &extension, QRhiResource *resource,
+                                    ExtensionResultOwnership ownership);
+    bool isReleasedExtensionResource(QRhiResource *resource);
+    bool isRendererResource(QRhiResource *resource, bool checkHandles) const;
+    void setExtensionResultOwnership(QRhiResource *resource, ExtensionResultOwnership ownership);
 
     using QSSGUserRenderPassManagerWeakPtr = std::weak_ptr<QSSGUserRenderPassManager>;
     std::vector<QSSGUserRenderPassManagerWeakPtr> userRenderPassManagers;

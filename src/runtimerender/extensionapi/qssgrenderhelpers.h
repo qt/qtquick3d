@@ -147,12 +147,26 @@ private:
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderExtensionHelpers
 {
 public:
+    enum class ResultOwnership : quint8
+    {
+        Extension,
+        Renderer,
+    };
+
     static void registerRenderResult(const QSSGFrameData &frameData,
                                      QSSGExtensionId extension,
                                      QRhiTexture *texture);
+    static void registerRenderResult(const QSSGFrameData &frameData,
+                                     QSSGExtensionId extension,
+                                     QRhiTexture *texture,
+                                     ResultOwnership ownership);
     static void registerRenderResultBuffer(const QSSGFrameData &frameData,
                                            QSSGExtensionId extension,
                                            QRhiBuffer *buffer);
+    static void registerRenderResultBuffer(const QSSGFrameData &frameData,
+                                           QSSGExtensionId extension,
+                                           QRhiBuffer *buffer,
+                                           ResultOwnership ownership);
 
 private:
     QSSGRenderExtensionHelpers();

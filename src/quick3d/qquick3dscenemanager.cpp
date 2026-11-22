@@ -679,6 +679,8 @@ void QQuick3DWindowAttachment::cleanupResources()
     // cleaned out first.
     if (resourceCleanupQueue.size() != 0)
         m_rci->renderer()->cleanupResources(resourceCleanupQueue);
+
+    m_rci->bufferManager()->frameEnded();
 }
 
 // Called on the render thread, if there is one

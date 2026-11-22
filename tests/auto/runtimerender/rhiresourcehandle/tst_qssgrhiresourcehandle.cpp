@@ -23,6 +23,8 @@ public:
     RenderStage stage() const override { return RenderStage::PreColor; }
 };
 
+using Ownership = QSSGRenderExtensionHelpers::ResultOwnership;
+
 class tst_QSSGRhiResourceHandle : public QObject
 {
     Q_OBJECT
@@ -37,9 +39,17 @@ private Q_SLOTS:
     void storageBufferRecreated();
     void extensionBuffer();
     void extensionBufferAddressReused();
+    void extensionBufferReplacedInFrame();
+    void extensionBufferBorrowed();
+    void extensionTexture();
+    void extensionResultRegisteredAfterRelease();
+    void extensionResultFromRenderer();
     void contextTeardown();
 
 private:
+    QRhiBuffer *newProviderBuffer();
+    QRhiTexture *newProviderTexture();
+
     QSSGBufferManager &bufferManager() { return *m_rci->bufferManager(); }
 
     std::unique_ptr<QRhi> m_rhi;
@@ -171,22 +181,44 @@ void tst_QSSGRhiResourceHandle::storageBufferRecreated()
     QVERIFY(!second.isValid());
 }
 
+QRhiBuffer *tst_QSSGRhiResourceHandle::newProviderBuffer()
+{
+    QRhiBuffer *buffer = m_rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 64);
+    if (!buffer->create()) {
+        delete buffer;
+        return nullptr;
+    }
+    return buffer;
+}
+
+QRhiTexture *tst_QSSGRhiResourceHandle::newProviderTexture()
+{
+    QRhiTexture *texture = m_rhi->newTexture(QRhiTexture::RGBA8, QSize(4, 4));
+    if (!texture->create()) {
+        delete texture;
+        return nullptr;
+    }
+    return texture;
+}
+
 void tst_QSSGRhiResourceHandle::extensionBuffer()
 {
+    // The buffer manager owns the registered buffers and deletes them; the
+    // tests rely on ASan to catch a double delete or a use after free.
     DummyExtension extension;
-    std::unique_ptr<QRhiBuffer> provided(m_rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 64));
-    QVERIFY(provided->create());
+    QRhiBuffer *provided = newProviderBuffer();
+    QVERIFY(provided);
 
     QSSGRenderBuffer buffer;
     buffer.m_size = 16;
     buffer.m_extensionsSource = &extension;
 
-    bufferManager().registerExtensionResult(extension, provided.get());
+    bufferManager().registerExtensionResult(extension, provided, Ownership::Renderer);
     const QSSGRhiResourceHandle fromProvider = bufferManager().storageBufferRhiResource(buffer, true);
-    QCOMPARE(fromProvider.buffer(), provided.get());
+    QCOMPARE(fromProvider.buffer(), provided);
 
     // Registering the same buffer again keeps the handle valid.
-    bufferManager().registerExtensionResult(extension, provided.get());
+    bufferManager().registerExtensionResult(extension, provided, Ownership::Renderer);
     QVERIFY(fromProvider.isValid());
 
     // Unregistering invalidates it, and the node falls back to its own buffer.
@@ -194,15 +226,16 @@ void tst_QSSGRhiResourceHandle::extensionBuffer()
     QVERIFY(!fromProvider.isValid());
     const QSSGRhiResourceHandle fallback = bufferManager().storageBufferRhiResource(buffer, true);
     QVERIFY(fallback.isValid());
-    QVERIFY(fallback.buffer() != provided.get());
     QCOMPARE(fallback.buffer()->size(), 16u);
 
-    // Registering again, then releasing the extension, invalidates as well.
-    bufferManager().registerExtensionResult(extension, provided.get());
-    const QSSGRhiResourceHandle again = bufferManager().storageBufferRhiResource(buffer, true);
-    QCOMPARE(again.buffer(), provided.get());
+    // Registering a new buffer, then releasing the extension, invalidates as well.
+    QRhiBuffer *again = newProviderBuffer();
+    QVERIFY(again);
+    bufferManager().registerExtensionResult(extension, again, Ownership::Renderer);
+    const QSSGRhiResourceHandle fromAgain = bufferManager().storageBufferRhiResource(buffer, true);
+    QCOMPARE(fromAgain.buffer(), again);
     bufferManager().releaseExtensionResult(extension);
-    QVERIFY(!again.isValid());
+    QVERIFY(!fromAgain.isValid());
     QVERIFY(fallback.isValid());
 }
 
@@ -253,23 +286,246 @@ void tst_QSSGRhiResourceHandle::extensionBufferAddressReused()
     QVERIFY(!second.isValid());
 }
 
+void tst_QSSGRhiResourceHandle::extensionBufferReplacedInFrame()
+{
+    DummyExtension extension;
+    QSSGRenderBuffer buffer;
+    buffer.m_size = 16;
+    buffer.m_extensionsSource = &extension;
+
+    QRhiCommandBuffer *cb = nullptr;
+    QCOMPARE(m_rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+
+    QRhiBuffer *first = newProviderBuffer();
+    QVERIFY(first);
+    bufferManager().registerExtensionResult(extension, first, Ownership::Renderer);
+    const QSSGRhiResourceHandle handle = bufferManager().storageBufferRhiResource(buffer, false);
+    QCOMPARE(handle.buffer(), first);
+
+    // Replacing the buffer invalidates the handle, but the old buffer is only
+    // deleted at the end of the frame, so a pointer taken earlier still works.
+    QRhiBuffer *second = newProviderBuffer();
+    QVERIFY(second);
+    bufferManager().registerExtensionResult(extension, second, Ownership::Renderer);
+    QVERIFY(!handle.isValid());
+    QCOMPARE(first->size(), 64u);
+    QCOMPARE(bufferManager().storageBufferRhiResource(buffer, false).buffer(), second);
+
+    // A buffer the renderer owns can only be registered by one extension.
+    DummyExtension other;
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("can only be registered by one extension"));
+    bufferManager().registerExtensionResult(other, second);
+    QSSGRenderBuffer otherBuffer;
+    otherBuffer.m_size = 16;
+    otherBuffer.m_extensionsSource = &other;
+    QVERIFY(bufferManager().storageBufferRhiResource(otherBuffer, false).buffer() != second);
+
+    QCOMPARE(m_rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+    QCOMPARE(bufferManager().storageBufferRhiResource(buffer, false).buffer(), second);
+}
+
+void tst_QSSGRhiResourceHandle::extensionBufferBorrowed()
+{
+    // The extension owns the buffer, so the buffer manager must never delete
+    // it; ASan reports a double delete if it does.
+    std::unique_ptr<QRhiBuffer> provided(newProviderBuffer());
+    QVERIFY(provided);
+    DummyExtension extension;
+    QSSGRenderBuffer buffer;
+    buffer.m_size = 16;
+    buffer.m_extensionsSource = &extension;
+
+    bufferManager().registerExtensionResult(extension, provided.get());
+    const QSSGRhiResourceHandle handle = bufferManager().storageBufferRhiResource(buffer, false);
+    QCOMPARE(handle.buffer(), provided.get());
+
+    // Unregistering still invalidates the handle.
+    bufferManager().registerExtensionResult(extension, static_cast<QRhiBuffer *>(nullptr));
+    QVERIFY(!handle.isValid());
+
+    // The buffer can be registered again, and by more than one extension.
+    bufferManager().registerExtensionResult(extension, provided.get());
+    DummyExtension other;
+    QSSGRenderBuffer otherBuffer;
+    otherBuffer.m_size = 16;
+    otherBuffer.m_extensionsSource = &other;
+    bufferManager().registerExtensionResult(other, provided.get());
+    QCOMPARE(bufferManager().storageBufferRhiResource(otherBuffer, false).buffer(), provided.get());
+
+    // But it cannot be handed over to the renderer while it is shared.
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("can only be registered by one extension"));
+    bufferManager().registerExtensionResult(other, provided.get(), Ownership::Renderer);
+
+    bufferManager().releaseExtensionResult(extension);
+    bufferManager().releaseExtensionResult(other);
+    QCOMPARE(provided->size(), 64u);
+}
+
+void tst_QSSGRhiResourceHandle::extensionTexture()
+{
+    DummyExtension extension;
+
+    // A texture the renderer owns is deleted when it is replaced.
+    QRhiTexture *owned = newProviderTexture();
+    QVERIFY(owned);
+    bufferManager().registerExtensionResult(extension, owned, Ownership::Renderer);
+    QRhiTexture *replacement = newProviderTexture();
+    QVERIFY(replacement);
+    bufferManager().registerExtensionResult(extension, replacement, Ownership::Renderer);
+
+    // A texture the extension owns is not deleted when it is replaced or
+    // released.
+    std::unique_ptr<QRhiTexture> borrowed(newProviderTexture());
+    QVERIFY(borrowed);
+    bufferManager().registerExtensionResult(extension, borrowed.get());
+    bufferManager().releaseExtensionResult(extension);
+    QCOMPARE(borrowed->pixelSize(), QSize(4, 4));
+
+    // Registering the same texture again changes its ownership.
+    bufferManager().registerExtensionResult(extension, borrowed.get());
+    bufferManager().registerExtensionResult(extension, borrowed.get(), Ownership::Renderer);
+    bufferManager().releaseExtensionResult(extension);
+    borrowed.release();
+
+    // The texture provider API never required unregistering a texture the
+    // extension owns before deleting it, so unregistering a deleted texture
+    // must not touch it.
+    std::unique_ptr<QRhiTexture> deleted(newProviderTexture());
+    QVERIFY(deleted);
+    bufferManager().registerExtensionResult(extension, deleted.get());
+    deleted.reset();
+    bufferManager().registerExtensionResult(extension, static_cast<QRhiTexture *>(nullptr));
+}
+
+void tst_QSSGRhiResourceHandle::extensionResultRegisteredAfterRelease()
+{
+    DummyExtension extension;
+    QSSGRenderBuffer buffer;
+    buffer.m_size = 16;
+    buffer.m_extensionsSource = &extension;
+    const QRegularExpression registeredAgain("cannot be registered again once it has been unregistered");
+
+    QRhiCommandBuffer *cb = nullptr;
+    QCOMPARE(m_rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+
+    // Unregistering a buffer the renderer owns deletes it at the end of the
+    // frame, so it cannot be registered again, whoever would own it.
+    QRhiBuffer *owned = newProviderBuffer();
+    QVERIFY(owned);
+    bufferManager().registerExtensionResult(extension, owned, Ownership::Renderer);
+    bufferManager().registerExtensionResult(extension, static_cast<QRhiBuffer *>(nullptr));
+    QTest::ignoreMessage(QtWarningMsg, registeredAgain);
+    bufferManager().registerExtensionResult(extension, owned, Ownership::Renderer);
+    QVERIFY(bufferManager().storageBufferRhiResource(buffer, false).buffer() != owned);
+    QTest::ignoreMessage(QtWarningMsg, registeredAgain);
+    bufferManager().registerExtensionResult(extension, owned);
+    QVERIFY(bufferManager().storageBufferRhiResource(buffer, false).buffer() != owned);
+
+    // The same goes for a texture.
+    QRhiTexture *ownedTexture = newProviderTexture();
+    QVERIFY(ownedTexture);
+    bufferManager().registerExtensionResult(extension, ownedTexture, Ownership::Renderer);
+    bufferManager().registerExtensionResult(extension, static_cast<QRhiTexture *>(nullptr));
+    QTest::ignoreMessage(QtWarningMsg, registeredAgain);
+    bufferManager().registerExtensionResult(extension, ownedTexture, Ownership::Renderer);
+
+    QCOMPARE(m_rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+
+    // Once the frame has ended the released resources are gone, and a new
+    // resource can be registered, also one allocated at the same address.
+    QTest::failOnWarning(registeredAgain);
+    QCOMPARE(m_rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+    QRhiBuffer *next = newProviderBuffer();
+    QVERIFY(next);
+    bufferManager().registerExtensionResult(extension, next, Ownership::Renderer);
+    QCOMPARE(bufferManager().storageBufferRhiResource(buffer, false).buffer(), next);
+    QCOMPARE(m_rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+}
+
+void tst_QSSGRhiResourceHandle::extensionResultFromRenderer()
+{
+    DummyExtension extension;
+    QSSGRenderBuffer provided;
+    provided.m_size = 16;
+    provided.m_extensionsSource = &extension;
+    const QRegularExpression handedOver("cannot be handed over to the renderer");
+
+    // A buffer the renderer created for a node can be registered, but the
+    // renderer would delete it twice if it took ownership of it.
+    QSSGRenderBuffer nodeBuffer;
+    nodeBuffer.m_size = 16;
+    QRhiBuffer *rendererBuffer = bufferManager().storageBufferRhiResource(nodeBuffer, true).buffer();
+    QVERIFY(rendererBuffer);
+    QTest::ignoreMessage(QtWarningMsg, handedOver);
+    bufferManager().registerExtensionResult(extension, rendererBuffer, Ownership::Renderer);
+    QVERIFY(bufferManager().storageBufferRhiResource(provided, false).buffer() != rendererBuffer);
+    bufferManager().registerExtensionResult(extension, rendererBuffer);
+    QCOMPARE(bufferManager().storageBufferRhiResource(provided, false).buffer(), rendererBuffer);
+    // Also not once it is registered.
+    QTest::ignoreMessage(QtWarningMsg, handedOver);
+    bufferManager().registerExtensionResult(extension, rendererBuffer, Ownership::Renderer);
+    bufferManager().registerExtensionResult(extension, static_cast<QRhiBuffer *>(nullptr));
+    QVERIFY(bufferManager().storageBufferRhiResource(nodeBuffer, false).isValid());
+
+    // The same goes for the texture of a shader image.
+    QSSGRenderImage image;
+    setupShaderImage(image, 4);
+    QRhiTexture *rendererTexture = bufferManager().shaderImageRhiResource(image, true).texture();
+    QVERIFY(rendererTexture);
+    QTest::ignoreMessage(QtWarningMsg, handedOver);
+    bufferManager().registerExtensionResult(extension, rendererTexture, Ownership::Renderer);
+
+    // And for a resource of a different QRhi.
+    QRhiNullInitParams params;
+    std::unique_ptr<QRhi> otherRhi(QRhi::create(QRhi::Null, &params));
+    QVERIFY(otherRhi);
+    std::unique_ptr<QRhiBuffer> otherBuffer(otherRhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 64));
+    QVERIFY(otherBuffer->create());
+    QTest::ignoreMessage(QtWarningMsg, handedOver);
+    bufferManager().registerExtensionResult(extension, otherBuffer.get(), Ownership::Renderer);
+
+    // The result of the extension can be handed over, even when a handle has
+    // been given out for it, and registered again every frame.
+    QTest::failOnWarning(handedOver);
+    QRhiBuffer *own = newProviderBuffer();
+    QVERIFY(own);
+    bufferManager().registerExtensionResult(extension, own);
+    QCOMPARE(bufferManager().storageBufferRhiResource(provided, false).buffer(), own);
+    bufferManager().registerExtensionResult(extension, own, Ownership::Renderer);
+    bufferManager().registerExtensionResult(extension, own, Ownership::Renderer);
+    QCOMPARE(bufferManager().storageBufferRhiResource(provided, false).buffer(), own);
+}
+
 void tst_QSSGRhiResourceHandle::contextTeardown()
 {
     QSSGRenderImage image;
     setupShaderImage(image, 4);
     QSSGRenderBuffer buffer;
     buffer.m_size = 16;
+    DummyExtension extension;
+    QSSGRenderBuffer provided;
+    provided.m_size = 16;
+    provided.m_extensionsSource = &extension;
+    bufferManager().registerExtensionResult(extension, newProviderBuffer(), Ownership::Renderer);
 
     const QSSGRhiResourceHandle texture = bufferManager().shaderImageRhiResource(image, true);
     const QSSGRhiResourceHandle storage = bufferManager().storageBufferRhiResource(buffer, true);
+    const QSSGRhiResourceHandle fromProvider = bufferManager().storageBufferRhiResource(provided, false);
     QVERIFY(texture.isValid());
     QVERIFY(storage.isValid());
+    QVERIFY(fromProvider.isValid());
     const quint64 textureId = texture.globalResourceId();
 
-    // The handles outlive the context and the QRhi without touching either.
-    m_rci.reset();
+    // Releasing cached resources keeps the provider's buffer.
+    bufferManager().releaseCachedResources();
     QVERIFY(!texture.isValid());
     QVERIFY(!storage.isValid());
+    QVERIFY(fromProvider.isValid());
+
+    // The handles outlive the context and the QRhi without touching either.
+    // The context deletes the provider's buffer.
+    m_rci.reset();
+    QVERIFY(!fromProvider.isValid());
     QCOMPARE(texture.globalResourceId(), textureId);
     m_rhi.reset();
     QVERIFY(!texture.isValid());

@@ -84,9 +84,9 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
     The pointers returned by texture() and buffer() are not tracked. When the
     renderer replaces or releases a resource during a frame, a pointer
     obtained earlier stays usable until the end of that frame, but must not be
-    used after that. This does not apply when the window's graphics resources
-    are released, or to a buffer registered by a buffer provider, whose
-    lifetime the provider controls.
+    used after that. For a buffer registered by a buffer provider, this
+    depends on the provider destroying the buffer as described for
+    QSSGRenderExtensionHelpers::ResultOwnership.
 
     QSSGRhiResourceHandle may only be used on the render thread.
 

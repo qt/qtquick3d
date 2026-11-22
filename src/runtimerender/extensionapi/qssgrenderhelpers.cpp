@@ -400,6 +400,37 @@ QMatrix4x4 QSSGCameraHelpers::getViewProjectionMatrix(const QSSGCameraId cameraI
 */
 
 /*!
+    \enum QSSGRenderExtensionHelpers::ResultOwnership
+    \since 6.13
+
+    Specifies who owns a texture or buffer registered as the render result of
+    an extension.
+
+    \value Extension
+        The extension owns the resource. It must unregister the resource before
+        destroying it, and destroy it with QRhiResource::deleteLater() rather
+        than deleting it directly, since the renderer may still use it in the
+        current frame. When the extension replaces the resource in
+        QSSGRenderExtension::prepareData(), it can instead destroy the previous
+        resource right away, before registering the new one, as long as both
+        happen in the same call. The extension can register the same resource
+        again later, and more than one extension can register it.
+    \value Renderer
+        The renderer takes ownership of the resource, and destroys it with
+        QRhiResource::deleteLater() when it is unregistered, when the extension
+        is destroyed, or when the window's graphics resources are destroyed.
+        The extension can keep using the resource while it is registered, for
+        example to write to it, and until the end of the frame in which it was
+        unregistered. It must not destroy the resource itself, or register it
+        again once it has been unregistered. Only one extension can register
+        the resource. Only a resource the extension created itself, with the
+        QRhi of the window, can be handed over; a resource obtained from
+        QSSGFrameData belongs to the renderer already.
+
+    \sa registerRenderResult(), registerRenderResultBuffer()
+*/
+
+/*!
     Register a render result, in form of a texture, for this \a extension. Once a texture is registered,
     the extension can be used as a {QtQuick3D::Texture::textureProvider}{texture provider} in QML.
 
@@ -409,6 +440,9 @@ QMatrix4x4 QSSGCameraHelpers::getViewProjectionMatrix(const QSSGCameraId cameraI
     \note Calling this function with a new texture will unregister any previously registered texture.
     To unregister a texture, call this function with a \c nullptr texture.
 
+    The extension keeps ownership of the \a texture, as with
+    ResultOwnership::Extension.
+
     \a frameData
 
     \sa {QtQuick3D::Texture::textureProvider}{textureProvider}
@@ -417,9 +451,30 @@ void QSSGRenderExtensionHelpers::registerRenderResult(const QSSGFrameData &frame
                                                       QSSGExtensionId extension,
                                                       QRhiTexture *texture)
 {
+    registerRenderResult(frameData, extension, texture, ResultOwnership::Extension);
+}
+
+/*!
+    \overload
+    \since 6.13
+
+    Registers \a texture as the render result of \a extension, with
+    \a ownership specifying whether the extension or the renderer owns it.
+    Registering the texture that is already registered only changes its
+    ownership.
+
+    \a frameData
+
+    \sa ResultOwnership
+ */
+void QSSGRenderExtensionHelpers::registerRenderResult(const QSSGFrameData &frameData,
+                                                      QSSGExtensionId extension,
+                                                      QRhiTexture *texture,
+                                                      ResultOwnership ownership)
+{
     if (auto *ext = QSSGRenderGraphObjectUtils::getExtension<QSSGRenderExtension>(extension)) {
         const QSSGRenderContextInterface *ctx = frameData.contextInterface();
-        ctx->bufferManager()->registerExtensionResult(*ext, texture);
+        ctx->bufferManager()->registerExtensionResult(*ext, texture, ownership);
     }
 }
 
@@ -438,6 +493,9 @@ void QSSGRenderExtensionHelpers::registerRenderResult(const QSSGFrameData &frame
     falls back to a buffer of its own, holding its bufferData, or empty if it
     has none.
 
+    The extension keeps ownership of the \a buffer, as with
+    ResultOwnership::Extension.
+
     \a frameData
 
     \since 6.13
@@ -447,9 +505,30 @@ void QSSGRenderExtensionHelpers::registerRenderResultBuffer(const QSSGFrameData 
                                                             QSSGExtensionId extension,
                                                             QRhiBuffer *buffer)
 {
+    registerRenderResultBuffer(frameData, extension, buffer, ResultOwnership::Extension);
+}
+
+/*!
+    \overload
+    \since 6.13
+
+    Registers \a buffer as the render result of \a extension, with
+    \a ownership specifying whether the extension or the renderer owns it.
+    Registering the buffer that is already registered only changes its
+    ownership.
+
+    \a frameData
+
+    \sa ResultOwnership
+ */
+void QSSGRenderExtensionHelpers::registerRenderResultBuffer(const QSSGFrameData &frameData,
+                                                            QSSGExtensionId extension,
+                                                            QRhiBuffer *buffer,
+                                                            ResultOwnership ownership)
+{
     if (auto *ext = QSSGRenderGraphObjectUtils::getExtension<QSSGRenderExtension>(extension)) {
         const QSSGRenderContextInterface *ctx = frameData.contextInterface();
-        ctx->bufferManager()->registerExtensionResult(*ext, buffer);
+        ctx->bufferManager()->registerExtensionResult(*ext, buffer, ownership);
     }
 }
 

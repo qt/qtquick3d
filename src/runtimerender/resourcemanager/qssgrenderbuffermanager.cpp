@@ -33,6 +33,7 @@
 #include "../extensionapi/qssgrenderextensions.h"
 #include "qssglightmapio_p.h"
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
+#include <QtQuick3DRuntimeRender/private/qssglayerrenderdata_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -169,6 +170,15 @@ QSSGBufferManager::QSSGBufferManager()
 QSSGBufferManager::~QSSGBufferManager()
 {
     clear();
+    // Extension results are not cached resources, so clear() keeps them, but
+    // the ones the renderer owns have to go with the rest. The others are
+    // not dereferenced, since the extension may already have deleted them.
+    for (QRhiResource *resource : std::as_const(ownedExtensionResources))
+        resource->deleteLater();
+    ownedExtensionResources.clear();
+    releasedExtensionResources.clear();
+    renderExtensionTexture.clear();
+    renderExtensionBuffer.clear();
     m_contextInterface = nullptr;
 }
 
@@ -1699,27 +1709,163 @@ void QSSGBufferManager::releaseTextureData(const CustomImageCacheKey &key)
     }
 }
 
-void QSSGBufferManager::releaseBuffer(const QSSGRenderBuffer &buffer)
+void QSSGBufferManager::releaseRhiResource(QRhiResource *resource)
 {
-    if (renderBuffers.contains(&buffer)) {
-        resourceRegistry().retire(renderBuffers[&buffer]);
-        renderBuffers[&buffer]->deleteLater();
-        renderBuffers.remove(&buffer);
+    if (!resource)
+        return;
+    resourceRegistry().retire(resource);
+    // Deferred to keep the resource alive until the end of the frame.
+    resource->deleteLater();
+}
+
+void QSSGBufferManager::releaseExtensionResource(QRhiResource *resource)
+{
+    if (!resource)
+        return;
+    resourceRegistry().retire(resource);
+    // If the resource is owned by the renderer, it is deleted at the end of the frame.
+    if (ownedExtensionResources.remove(resource)) {
+        // Outside a frame deleteLater() deletes the resource right away.
+        if (resource->rhi() && resource->rhi()->isRecordingFrame())
+            releasedExtensionResources.insert(resource, resource->globalResourceId());
+        resource->deleteLater();
     }
 }
+
+void QSSGBufferManager::frameEnded()
+{
+    releasedExtensionResources.clear();
+}
+
+bool QSSGBufferManager::isReleasedExtensionResource(QRhiResource *resource)
+{
+    if (releasedExtensionResources.isEmpty())
+        return false;
+    // Outside a frame the resources released during the last one are gone.
+    if (!resource->rhi() || !resource->rhi()->isRecordingFrame()) {
+        releasedExtensionResources.clear();
+        return false;
+    }
+    const auto it = releasedExtensionResources.constFind(resource);
+    if (it == releasedExtensionResources.cend())
+        return false;
+    if (it.value() == resource->globalResourceId())
+        return true;
+    // A new resource at the address of one that has been deleted.
+    releasedExtensionResources.erase(it);
+    return false;
+}
+
+bool QSSGBufferManager::isRendererResource(QRhiResource *resource, bool checkHandles) const
+{
+    const QRhi *rhi = m_contextInterface ? m_contextInterface->rhiContext()->rhi() : nullptr;
+    if (resource->rhi() != rhi)
+        return true;
+    if (checkHandles && resourceRegistry().contains(resource))
+        return true;
+    for (QRhiBuffer *buffer : renderBuffers) {
+        if (buffer == resource)
+            return true;
+    }
+    for (QRhiTexture *texture : renderImages) {
+        if (texture == resource)
+            return true;
+    }
+    if (resource->resourceType() == QRhiResource::Texture) {
+        auto *texture = static_cast<QRhiTexture *>(resource);
+        const QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(m_contextInterface->rhiContext().get());
+        if (rhiCtxD->m_managedTextureRefs.contains(texture))
+            return true;
+        if (const QSSGLayerRenderData *data = QSSGLayerRenderData::getCurrent(*m_contextInterface->renderer())) {
+            for (size_t i = 0; i < size_t(QSSGRenderResult::Key::RenderResultCount); ++i) {
+                const QSSGRhiRenderableTexture *result = data->getRenderResult(QSSGRenderResult::Key(i));
+                if (result->texture == texture || result->depthTexture == texture)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+static const char *extensionResourceName(const QRhiResource *resource)
+{
+    switch (resource->resourceType()) {
+    case QRhiResource::Buffer:
+        return "buffer";
+    case QRhiResource::Texture:
+        return "texture";
+    default:
+        return "resource";
+    }
+}
+
+bool QSSGBufferManager::canRegisterExtensionResult(const QSSGRenderExtension &extension,
+                                                   QRhiResource *resource,
+                                                   ExtensionResultOwnership ownership)
+{
+    // A resource the renderer owned was deleted with deleteLater() when it was unregistered,
+    // so it must not be registered again before that happens.
+    if (isReleasedExtensionResource(resource)) {
+        qWarning("A %s owned by the renderer cannot be registered again once it has "
+                 "been unregistered.", extensionResourceName(resource));
+        return false;
+    }
+
+    const bool isCurrent = renderExtensionTexture.value(&extension).renderImageTexture.m_texture == resource
+            || renderExtensionBuffer.value(&extension) == resource;
+
+    // A resource the renderer owns is deleted when the extension that registered it releases it,
+    // so it cannot be registered by another extension as well.
+    if (ownership == ExtensionResultOwnership::Renderer || ownedExtensionResources.contains(resource)) {
+        for (auto it = renderExtensionTexture.cbegin(), end = renderExtensionTexture.cend(); it != end; ++it) {
+            if (it.key() != &extension && it.value().renderImageTexture.m_texture == resource) {
+                qWarning("A %s owned by the renderer can only be registered by one extension.",
+                         extensionResourceName(resource));
+                return false;
+            }
+        }
+        for (auto it = renderExtensionBuffer.cbegin(), end = renderExtensionBuffer.cend(); it != end; ++it) {
+            if (it.key() != &extension && it.value() == resource) {
+                qWarning("A %s owned by the renderer can only be registered by one extension.",
+                         extensionResourceName(resource));
+                return false;
+            }
+        }
+    }
+
+    // The renderer would delete a resource it already owns a second time.
+    const bool isOwned = isCurrent && ownedExtensionResources.contains(resource);
+    if (ownership == ExtensionResultOwnership::Renderer && !isOwned && isRendererResource(resource, !isCurrent)) {
+        qWarning("A %s created by the renderer, or by a different QRhi, cannot be handed "
+                 "over to the renderer.", extensionResourceName(resource));
+        return false;
+    }
+
+    return true;
+}
+
+void QSSGBufferManager::setExtensionResultOwnership(QRhiResource *resource, ExtensionResultOwnership ownership)
+{
+    if (ownership == ExtensionResultOwnership::Renderer)
+        ownedExtensionResources.insert(resource);
+    else
+        ownedExtensionResources.remove(resource);
+}
+
+void QSSGBufferManager::releaseBuffer(const QSSGRenderBuffer &buffer)
+{
+    releaseRhiResource(renderBuffers.take(&buffer));
+}
+
 void QSSGBufferManager::releaseRenderImage(const QSSGRenderImage &image)
 {
-    if (renderImages.contains(&image)) {
-        resourceRegistry().retire(renderImages[&image]);
-        renderImages[&image]->deleteLater();
-        renderImages.remove(&image);
-    }
+    releaseRhiResource(renderImages.take(&image));
 }
 
 void QSSGBufferManager::releaseExtensionResult(const QSSGRenderExtension &rext)
 {
-    renderExtensionTexture.remove(&rext);
-    resourceRegistry().retire(renderExtensionBuffer.take(&rext));
+    releaseExtensionResource(renderExtensionTexture.take(&rext).renderImageTexture.m_texture);
+    releaseExtensionResource(renderExtensionBuffer.take(&rext));
 }
 
 void QSSGBufferManager::releaseUserRenderPass(const QSSGRenderUserPassBase &upass)
@@ -2198,8 +2344,17 @@ QSSGMesh::Mesh QSSGBufferManager::loadMeshData(const QSSGRenderGeometry *geometr
 }
 
 void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &extensions,
-                                                QRhiTexture *texture)
+                                                QRhiTexture *texture,
+                                                ExtensionResultOwnership ownership)
 {
+    // The extension can delete the previous resource before creating the new
+    // one, which can then get the same address, so the pointers alone do not
+    // tell whether the resource was replaced.
+    resourceRegistry().retireIfReplaced(texture);
+    if (texture && !canRegisterExtensionResult(extensions, texture, ownership))
+        return;
+
+    QRhiTexture *previous = renderExtensionTexture.value(&extensions).renderImageTexture.m_texture;
     if (texture) {
         const bool isMipMapped = texture->flags().testFlag(QRhiTexture::Flag::MipMapped);
         const auto mipLevels = isMipMapped ? QRhi::mipLevelsForSize(texture->pixelSize()) : 0;
@@ -2209,24 +2364,37 @@ void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &exten
         const bool isRGBA8 = (texture->format() == QRhiTexture::Format::RGBA8);
         flags.setRgbe8(isRGBA8);
         renderExtensionTexture.insert(&extensions, ImageData { QSSGRenderImageTexture{ texture, mipLevels, flags }, {}, 0 /* version */ });
+        setExtensionResultOwnership(texture, ownership);
     } else {
         renderExtensionTexture.insert(&extensions, {});
     }
+
+    if (previous != texture)
+        releaseExtensionResource(previous);
 }
-void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &extensions, QRhiBuffer *buffer)
+void QSSGBufferManager::registerExtensionResult(const QSSGRenderExtension &extensions,
+                                                QRhiBuffer *buffer,
+                                                ExtensionResultOwnership ownership)
 {
-    // The provider can delete the previous buffer before creating the new
+    // The extension can delete the previous resource before creating the new
     // one, which can then get the same address, so the pointers alone do not
-    // tell whether the buffer was replaced.
+    // tell whether the resource was replaced.
     resourceRegistry().retireIfReplaced(buffer);
-    // Unlike textures, a buffer whose extension has no result falls back to
-    // the node's own buffer in loadBuffer(), so drop the entry.
-    if (QRhiBuffer *previous = renderExtensionBuffer.value(&extensions); previous != buffer)
-        resourceRegistry().retire(previous);
-    if (buffer)
+    if (buffer && !canRegisterExtensionResult(extensions, buffer, ownership))
+        return;
+
+    QRhiBuffer *previous = renderExtensionBuffer.value(&extensions);
+    if (buffer) {
         renderExtensionBuffer.insert(&extensions, buffer);
-    else
+        setExtensionResultOwnership(buffer, ownership);
+    } else {
+        // Unlike textures, a buffer whose extension has no result falls back
+        // to the node's own buffer in loadBuffer(), so drop the entry.
         renderExtensionBuffer.remove(&extensions);
+    }
+
+    if (previous != buffer)
+        releaseExtensionResource(previous);
 }
 
 void QSSGBufferManager::clear()
@@ -2292,11 +2460,10 @@ void QSSGBufferManager::clear()
     // To allow trying to read the lightmap file again
     lightmapSourceDirty = true;
 
-    resourceRegistry().retireAll();
-    for (auto *buffer : std::as_const(renderBuffers))
-        delete buffer;
-    for (auto *image : std::as_const(renderImages))
-        delete image;
+    for (QRhiBuffer *buffer : std::as_const(renderBuffers))
+        releaseRhiResource(buffer);
+    for (QRhiTexture *image : std::as_const(renderImages))
+        releaseRhiResource(image);
     renderImages.clear();
     renderBuffers.clear();
 }

@@ -164,8 +164,9 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
     has registered a buffer with
     \l QSSGRenderExtensionHelpers::registerRenderResultBuffer(), the handle
     refers to that buffer. It becomes invalid when the provider registers a
-    different buffer, unregisters it or is destroyed. The provider must
-    unregister the buffer before destroying it.
+    different buffer, unregisters it or is destroyed. How long the buffer
+    itself lives depends on its
+    \l {QSSGRenderExtensionHelpers::ResultOwnership}{ownership}.
 
     The handle does not keep the resource alive. Check
     QSSGRhiResourceHandle::isValid() before using a handle kept from an
