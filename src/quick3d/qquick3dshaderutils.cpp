@@ -1997,7 +1997,7 @@ void QQuick3DShaderUtilsPipelineStateOverride::resetTargetBlend7()
 */
 
 QQuick3DShaderUtilsRenderPassTexture::QQuick3DShaderUtilsRenderPassTexture(QQuick3DObject *parent)
-    : QQuick3DObject(*(new QQuick3DObjectPrivate(QSSGRenderGraphObjectUtils::RenderPassTextureType)), parent)
+    : QQuick3DObject(*(new QQuick3DObjectPrivate(QQuick3DObjectPrivate::Type::RenderPassTexture)), parent)
 {
 }
 

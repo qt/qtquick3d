@@ -7,7 +7,7 @@
 QT_BEGIN_NAMESPACE
 
 QSSGRenderPassTexture::QSSGRenderPassTexture()
-    : QSSGRenderGraphObject(QSSGRenderGraphObjectUtils::RenderPassTextureType, FlagT(Flags::HasGraphicsResources))
+    : QSSGRenderGraphObject(Type::RenderPassTexture, FlagT(Flags::HasGraphicsResources))
     , command(std::make_shared<QSSGAllocateTexture>())
 {
 }

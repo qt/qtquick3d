@@ -152,7 +152,7 @@ public:
 
         // The RenderPassTexture is specific to the render pass API and not a "Texture" type,
         // we still want it to be processed in the same priority as other textures, so we return the same index.
-        if (type == QSSGRenderGraphObjectUtils::RenderPassTextureType)
+        if (type == QSSGRenderGraphObject::Type::RenderPassTexture)
             return size_t(ResourcePriority::Texture);
 
         return size_t(ResourcePriority::Other);

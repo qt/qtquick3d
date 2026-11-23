@@ -95,6 +95,7 @@ public:
         ShaderStorageBuffer, // Resource
         ShaderStorageImage, // Resource, used only in the frontend object, backends are Image2D/ImageCube
         ComputePass, // Resource
+        RenderPassTexture, // Resource
         // Materials
         DefaultMaterial = BaseType::Material | BaseType::Resource, // Resource
         PrincipledMaterial, // Resource
