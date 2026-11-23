@@ -33,6 +33,7 @@ qt_internal_add_module(Quick3DRuntimeRender
         graphobjects/qssgrenderreflectionprobe.cpp graphobjects/qssgrenderreflectionprobe_p.h
         graphobjects/qssgrenderroot_p.h graphobjects/qssgrenderroot.cpp
         graphobjects/qssgrenderuserpass_p.h graphobjects/qssgrenderuserpass.cpp
+        graphobjects/qssgrenderpasstexture_p.h graphobjects/qssgrenderpasstexture.cpp
         graphobjects/qssgrenderskymaterial_p.h graphobjects/qssgrenderskymaterial.cpp
         qssgperframeallocator_p.h
         qssgrenderableimage_p.h

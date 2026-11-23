@@ -150,6 +150,11 @@ public:
         if (type == QSSGRenderGraphObject::Type::TextureData)
             return size_t(ResourcePriority::TextureData);
 
+        // The RenderPassTexture is specific to the render pass API and not a "Texture" type,
+        // we still want it to be processed in the same priority as other textures, so we return the same index.
+        if (type == QSSGRenderGraphObjectUtils::RenderPassTextureType)
+            return size_t(ResourcePriority::Texture);
+
         return size_t(ResourcePriority::Other);
     }
 

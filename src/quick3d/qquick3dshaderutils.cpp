@@ -19,6 +19,7 @@
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderpasstexture_p.h>
 
 #include <QtCore/QLoggingCategory>
 
@@ -1995,9 +1996,9 @@ void QQuick3DShaderUtilsPipelineStateOverride::resetTargetBlend7()
     \value RenderPassTexture.Depth24Stencil8
 */
 
-QQuick3DShaderUtilsRenderPassTexture::TextureFormat QQuick3DShaderUtilsRenderPassTexture::format() const
+QQuick3DShaderUtilsRenderPassTexture::QQuick3DShaderUtilsRenderPassTexture(QQuick3DObject *parent)
+    : QQuick3DObject(*(new QQuick3DObjectPrivate(QSSGRenderGraphObjectUtils::RenderPassTextureType)), parent)
 {
-    return fromRenderTextureFormat(command->format());
 }
 
 QQuick3DShaderUtilsRenderPassTexture::~QQuick3DShaderUtilsRenderPassTexture()
@@ -2005,11 +2006,37 @@ QQuick3DShaderUtilsRenderPassTexture::~QQuick3DShaderUtilsRenderPassTexture()
 
 }
 
+QQuick3DShaderUtilsRenderPassTexture::TextureFormat QQuick3DShaderUtilsRenderPassTexture::format() const
+{
+    return m_format;
+}
+
 void QQuick3DShaderUtilsRenderPassTexture::setFormat(TextureFormat newFormat)
 {
-    if (!command)
-        command = std::make_shared<QSSGAllocateTexture>();
-    command->setFormat(asRenderTextureFormat(newFormat));
+    if (m_format == newFormat)
+        return;
+
+    m_format = newFormat;
+    update();
+}
+
+QSSGAllocateTexturePtr QQuick3DShaderUtilsRenderPassTexture::command() const
+{
+    const auto *node = static_cast<QSSGRenderPassTexture *>(QQuick3DObjectPrivate::get(this)->spatialNode);
+    return node ? node->command : nullptr;
+}
+
+QSSGRenderGraphObject *QQuick3DShaderUtilsRenderPassTexture::updateSpatialNode(QSSGRenderGraphObject *node)
+{
+    auto *textureNode = static_cast<QSSGRenderPassTexture *>(node);
+    if (!textureNode)
+        textureNode = new QSSGRenderPassTexture;
+
+    // A pass rendering into the texture recreates it once the format no
+    // longer matches.
+    textureNode->command->setFormat(asRenderTextureFormat(m_format));
+
+    return textureNode;
 }
 
 QSSGRenderTextureFormat QQuick3DShaderUtilsRenderPassTexture::asRenderTextureFormat(TextureFormat fmt)
@@ -2031,27 +2058,6 @@ QSSGRenderTextureFormat QQuick3DShaderUtilsRenderPassTexture::asRenderTextureFor
         break;
     }
     return QSSGRenderTextureFormat::Unknown;
-}
-
-QQuick3DShaderUtilsRenderPassTexture::TextureFormat QQuick3DShaderUtilsRenderPassTexture::fromRenderTextureFormat(QSSGRenderTextureFormat fmt)
-{
-    switch (fmt.format) {
-    case QSSGRenderTextureFormat::Unknown: return TextureFormat::Unknown;
-    case QSSGRenderTextureFormat::RGBA8: return TextureFormat::RGBA8;
-    case QSSGRenderTextureFormat::RGBA16F: return TextureFormat::RGBA16F;
-    case QSSGRenderTextureFormat::RGBA32F: return TextureFormat::RGBA32F;
-    case QSSGRenderTextureFormat::R8: return TextureFormat::R8;
-    case QSSGRenderTextureFormat::R16: return TextureFormat::R16;
-    case QSSGRenderTextureFormat::R16F: return TextureFormat::R16F;
-    case QSSGRenderTextureFormat::R32F: return TextureFormat::R32F;
-    case QSSGRenderTextureFormat::Depth16: return TextureFormat::Depth16;
-    case QSSGRenderTextureFormat::Depth24: return TextureFormat::Depth24;
-    case QSSGRenderTextureFormat::Depth32: return TextureFormat::Depth32;
-    case QSSGRenderTextureFormat::Depth24Stencil8: return TextureFormat::Depth24Stencil8;
-    default:
-        break;
-    }
-    return TextureFormat::Unknown;
 }
 
 /*!
@@ -2106,6 +2112,31 @@ QQuick3DShaderUtilsRenderPassColorAttachment::~QQuick3DShaderUtilsRenderPassColo
 
 }
 
+void QQuick3DShaderUtilsRenderPassColorAttachment::setTarget(QQuick3DShaderUtilsRenderPassTexture *target)
+{
+    if (m_target == target)
+        return;
+
+    QQuick3DObjectPrivate::attachWatcher(this, &QQuick3DShaderUtilsRenderPassColorAttachment::setTarget, target, m_target);
+
+    m_target = target;
+    emit changed();
+}
+
+void QQuick3DShaderUtilsRenderPassColorAttachment::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    if (change == QQuick3DObject::ItemSceneChange)
+        updateSceneManager(value.sceneManager);
+}
+
+void QQuick3DShaderUtilsRenderPassColorAttachment::updateSceneManager(QQuick3DSceneManager *sceneManager)
+{
+    if (sceneManager)
+        QQuick3DObjectPrivate::refSceneManager(m_target, *sceneManager);
+    else
+        QQuick3DObjectPrivate::derefSceneManager(m_target);
+}
+
 QByteArray QQuick3DShaderUtilsRenderPassColorAttachment::name() const
 {
     return m_name;
@@ -2118,9 +2149,12 @@ void QQuick3DShaderUtilsRenderPassColorAttachment::setName(const QByteArray &new
 
 QSSGCommand *QQuick3DShaderUtilsRenderPassColorAttachment::cloneCommand()
 {
-    if (target) {
+    // Null until the target has been synchronized into the scene.
+    // FIXME: There's no reason we should clone the command here, it's not accessed outside
+    // the render thread anymore.
+    if (auto textureCmd = m_target ? m_target->command() : nullptr) {
         QSSGColorAttachment *cmd = new QSSGColorAttachment(m_name);
-        cmd->m_textureCmd = target->command;
+        cmd->m_textureCmd = std::move(textureCmd);
         return cmd;
     }
 
@@ -2716,11 +2750,37 @@ QQuick3DShaderUtilsRenderPassDepthTextureAttachment::~QQuick3DShaderUtilsRenderP
 
 }
 
+void QQuick3DShaderUtilsRenderPassDepthTextureAttachment::setTarget(QQuick3DShaderUtilsRenderPassTexture *target)
+{
+    if (m_target == target)
+        return;
+
+    QQuick3DObjectPrivate::attachWatcher(this, &QQuick3DShaderUtilsRenderPassDepthTextureAttachment::setTarget, target, m_target);
+
+    m_target = target;
+    emit changed();
+}
+
+void QQuick3DShaderUtilsRenderPassDepthTextureAttachment::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    if (change == QQuick3DObject::ItemSceneChange)
+        updateSceneManager(value.sceneManager);
+}
+
+void QQuick3DShaderUtilsRenderPassDepthTextureAttachment::updateSceneManager(QQuick3DSceneManager *sceneManager)
+{
+    if (sceneManager)
+        QQuick3DObjectPrivate::refSceneManager(m_target, *sceneManager);
+    else
+        QQuick3DObjectPrivate::derefSceneManager(m_target);
+}
+
 QSSGCommand *QQuick3DShaderUtilsRenderPassDepthTextureAttachment::cloneCommand()
 {
-    if (target) {
+    // Null until the target has been synchronized into the scene.
+    if (auto textureCmd = m_target ? m_target->command() : nullptr) {
         QSSGDepthTextureAttachment *cmd = new QSSGDepthTextureAttachment(QByteArrayLiteral("__depth__"));
-        cmd->m_textureCmd = target->command;
+        cmd->m_textureCmd = std::move(textureCmd);
         return cmd;
     }
 

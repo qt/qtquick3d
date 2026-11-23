@@ -26,6 +26,12 @@
 
 namespace QSSGRenderGraphObjectUtils {
 
+// The type of the backend node of a RenderPassTexture. It is a resource, but
+// not part of the public Type enum yet; the value is the one the type gets
+// when it is added there, after Type::ComputePass.
+inline constexpr QSSGRenderGraphObject::Type RenderPassTextureType
+        = QSSGRenderGraphObject::Type(QSSGRenderGraphObject::BaseType::Resource + 14);
+
 enum class InternalFlags : quint32
 {
     AutoRegisterExtension = 0x10000,

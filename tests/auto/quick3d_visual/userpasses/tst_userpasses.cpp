@@ -72,6 +72,7 @@ private slots:
     void testUserPassDepthTexture();
     void testUserPassDepthTextureSwitchSource();
     void userPassDepthTextureWithDepthStencilDoesNotCrash();
+    void renderPassTextureFollowsScene();
 
 private:
     // Helper function to check if an image contains a specific color (with lighting effects)
@@ -1916,6 +1917,52 @@ void tst_UserPasses::userPassDepthTextureWithDepthStencilDoesNotCrash()
 
     QVERIFY(!grab(view.data()).isNull());
     QVERIFY(!grab(view.data()).isNull());
+}
+
+void tst_UserPasses::renderPassTextureFollowsScene()
+{
+    // A RenderPassTexture is a resource of the scenes it is used in. Its
+    // backend node holds the reference to the QRhiTexture allocated for it, so
+    // the texture goes away together with the last scene using it, even when
+    // the application keeps the QML object alive, and deleting that object
+    // afterwards has nothing left to release.
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("resource leak")));
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("not tracked")));
+
+    // The format is left unset on purpose; the attachments must still get a
+    // texture to render into.
+    auto texture = std::make_unique<QQuick3DShaderUtilsRenderPassTexture>();
+    // Not in a scene yet, so there is no backend node.
+    QVERIFY(!texture->command());
+
+    QScopedPointer<QQuickView> view(new QQuickView);
+    view->setResizeMode(QQuickView::SizeRootObjectToView);
+    view->resize(QSize(200, 200));
+    view->setInitialProperties({ { QStringLiteral("externalTexture"), QVariant::fromValue(texture.get()) } });
+    view->setSource(testFileUrl(QLatin1String("renderpasstexture_external.qml")));
+    view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+    QVERIFY2(view->status() == QQuickView::Ready, qPrintable(view->errors().value(0).toString()));
+
+    auto *viewport = view->rootObject()->findChild<QQuick3DViewport *>("view");
+    QVERIFY(viewport);
+
+    // The pass renders into the external texture and the quad shows it.
+    const QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    QVERIFY(imageContainsDominantColor(result, Qt::red));
+    QVERIFY(texture->command());
+    QVERIFY(texture->command()->texture());
+
+    // Destroying the View3D removes the texture from its only scene, which
+    // queues its backend node for release on the render thread.
+    delete viewport;
+    QVERIFY(!texture->command());
+    QVERIFY(!grab(view.data()).isNull());
+
+    // Destroying the window releases what is left, without warnings.
+    view.reset();
+    texture.reset();
 }
 
 QTEST_MAIN(tst_UserPasses)

@@ -6,12 +6,17 @@
 
 
 #include "qssgrendergraphobject.h"
+#include "qssgrendergraphobject_p.h"
 
 QT_BEGIN_NAMESPACE
 
 static const char *asString(QSSGRenderGraphObject::Type type)
 {
     using Type = QSSGRenderGraphObject::Type;
+    // Not part of the Type enum, see QSSGRenderGraphObjectUtils::RenderPassTextureType.
+    if (type == QSSGRenderGraphObjectUtils::RenderPassTextureType)
+        return "Type::RenderPassTexture";
+
 #define RETURN_AS_STRING(T) case T: return #T;
     switch (type) {
         RETURN_AS_STRING(Type::Unknown)

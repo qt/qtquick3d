@@ -560,29 +560,30 @@ public:
     };
     Q_ENUM(TextureFormat)
 
-    QQuick3DShaderUtilsRenderPassTexture() = default;
+    explicit QQuick3DShaderUtilsRenderPassTexture(QQuick3DObject *parent = nullptr);
     ~QQuick3DShaderUtilsRenderPassTexture() override;
 
     TextureFormat format() const;
     void setFormat(TextureFormat newFormat);
 
-    std::shared_ptr<QSSGAllocateTexture> command;
+    // The backend's allocate command, or null until the object has been
+    // synchronized into a scene. Only valid on the render thread.
+    QSSGAllocateTexturePtr command() const;
 
-private:
-    friend class QQuick3DShaderUtilsRenderPassColorAttachment;
-    friend class QQuick3DShaderUtilsRenderPassDepthTextureAttachment;
-
+protected:
+    QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
 
 private:
     static QSSGRenderTextureFormat asRenderTextureFormat(QQuick3DShaderUtilsRenderPassTexture::TextureFormat fmt);
-    static QQuick3DShaderUtilsRenderPassTexture::TextureFormat fromRenderTextureFormat(QSSGRenderTextureFormat fmt);
+
+    TextureFormat m_format = TextureFormat::RGBA8;
 };
 
 // Class for user defined color attachments in render passes
 class Q_QUICK3D_EXPORT QQuick3DShaderUtilsRenderPassColorAttachment : public QQuick3DShaderUtilsRenderCommand
 {
     Q_OBJECT
-    Q_PROPERTY(QQuick3DShaderUtilsRenderPassTexture *target MEMBER target)
+    Q_PROPERTY(QQuick3DShaderUtilsRenderPassTexture *target READ target WRITE setTarget)
     Q_PROPERTY(QByteArray name READ name WRITE setName FINAL)
     QML_NAMED_ELEMENT(ColorAttachment)
     QML_ADDED_IN_VERSION(6, 11)
@@ -594,17 +595,25 @@ public:
     QByteArray name() const;
     void setName(const QByteArray &newName);
 
+    QQuick3DShaderUtilsRenderPassTexture *target() const { return m_target; }
+    void setTarget(QQuick3DShaderUtilsRenderPassTexture *target);
+
     QSSGCommand *cloneCommand() override;
 
+protected:
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
+
 private:
-    QPointer<QQuick3DShaderUtilsRenderPassTexture> target;
+    void updateSceneManager(QQuick3DSceneManager *sceneManager);
+
+    QQuick3DShaderUtilsRenderPassTexture *m_target = nullptr;
     QByteArray m_name;
 };
 
 class Q_QUICK3D_EXPORT QQuick3DShaderUtilsRenderPassDepthTextureAttachment : public QQuick3DShaderUtilsRenderCommand
 {
     Q_OBJECT
-    Q_PROPERTY(QQuick3DShaderUtilsRenderPassTexture *target MEMBER target)
+    Q_PROPERTY(QQuick3DShaderUtilsRenderPassTexture *target READ target WRITE setTarget)
     QML_NAMED_ELEMENT(DepthTextureAttachment)
     QML_ADDED_IN_VERSION(6, 11)
 
@@ -612,9 +621,18 @@ public:
     QQuick3DShaderUtilsRenderPassDepthTextureAttachment() = default;
     ~QQuick3DShaderUtilsRenderPassDepthTextureAttachment() override;
 
+    QQuick3DShaderUtilsRenderPassTexture *target() const { return m_target; }
+    void setTarget(QQuick3DShaderUtilsRenderPassTexture *target);
+
     QSSGCommand *cloneCommand() override;
 
-    QPointer<QQuick3DShaderUtilsRenderPassTexture> target;
+protected:
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
+
+private:
+    void updateSceneManager(QQuick3DSceneManager *sceneManager);
+
+    QQuick3DShaderUtilsRenderPassTexture *m_target = nullptr;
 };
 
 class Q_QUICK3D_EXPORT QQuick3DShaderUtilsRenderPassDepthStencilAttachment : public QQuick3DShaderUtilsRenderCommand
