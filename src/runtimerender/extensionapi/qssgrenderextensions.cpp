@@ -89,7 +89,8 @@ qsizetype QSSGFrameData::getAttachmentCount(QSSGResourceId userPassId) const
     if (QSSG_GUARD(data))
         res = data->requestUserRenderPassManager()->getUserPassTexureResult(*userPassNode);
 
-    return res->colorAttachmentCount();
+    // There is no render target until the render pass has been prepared.
+    return res ? qsizetype(res->colorAttachmentCount()) : 0;
 }
 
 /*!
