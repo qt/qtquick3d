@@ -76,9 +76,8 @@ bool QSSGRenderOutputProviderExtension::prepareData(QSSGFrameData &data)
         data.scheduleRenderResults(QSSGFrameData::RenderResults(m_builtInPass));
 
         // Check if a texture exists for the result already
-        QSSGFrameData::Result extResult = data.getRenderResult(m_builtInPass);
-        if (extResult.texture) {
-            QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, extResult.texture);
+        if (QRhiTexture *texture = data.getRhiResource(m_builtInPass).texture()) {
+            QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, texture);
             m_isDirty = false;
 
         }
@@ -92,10 +91,9 @@ bool QSSGRenderOutputProviderExtension::prepareData(QSSGFrameData &data)
             data.scheduleRenderResults(userPassId);
 
             // Check if a texture exists for the result already
-            QSSGFrameData::Result extResult = data.getRenderResult(userPassId, attachmentSelector);
-            if (extResult.texture) {
+            if (QRhiTexture *texture = data.getRhiResource(userPassId, attachmentSelector).texture()) {
                 // Associate the texture with this extension and expose it so it can be used.
-                QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, extResult.texture);
+                QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, texture);
                 m_isDirty = false;
             }
         }
@@ -112,15 +110,15 @@ void QSSGRenderOutputProviderExtension::prepareRender(QSSGFrameData &data)
     // If no id is set prepareData() should return false and this should not be called!
     Q_ASSERT(!QQuick3DExtensionHelpers::isNull(m_extensionId));
 
-    QSSGFrameData::Result extResult;
+    QSSGRhiResourceHandle result;
     if (m_sourceType == SourceType::BuiltInPass)
-        extResult = data.getRenderResult(m_builtInPass);
+        result = data.getRhiResource(m_builtInPass);
     else if (m_sourceType == SourceType::UserPass && userPassId != QSSGResourceId::Invalid)
-        extResult = data.getRenderResult(userPassId, attachmentSelector);
+        result = data.getRhiResource(userPassId, attachmentSelector);
 
     if (userPassId != QSSGResourceId::Invalid) {
-        if (extResult.texture) {
-            QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, extResult.texture);
+        if (QRhiTexture *texture = result.texture()) {
+            QSSGRenderExtensionHelpers::registerRenderResult(data, m_extensionId, texture);
             m_isDirty = false;
         }
     }

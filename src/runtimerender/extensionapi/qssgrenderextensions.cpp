@@ -36,7 +36,7 @@ QT_BEGIN_NAMESPACE
         texture when the render pass uses a DepthTextureAttachment, otherwise
         the depth-stencil render buffer.
 
-    \sa getRhiResource(), getRenderResult()
+    \sa getRhiResource()
 */
 
 static QSSGRhiResourceRegistry &resourceRegistry(const QSSGRenderContextInterface &ctx)
@@ -58,7 +58,10 @@ static QSSGRhiRenderableTextureV2Ptr userPassRenderTarget(const QSSGRenderContex
     return {};
 }
 
+#if QT_DEPRECATED_SINCE(6, 13)
 /*!
+    \deprecated [6.13] Use getRhiResource() instead.
+
     \return The renderable texture result from \a id. \nullptr if no matching \a id was found.
 
     \note Even if the function returns a non-null result, the returned QSSGRhiRenderableTexture
@@ -79,6 +82,7 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(RenderResult id) const
 
     return res ? Result{ res->texture, res->depthStencil } : Result{};
 }
+#endif // QT_DEPRECATED_SINCE(6, 13)
 
 /*!
     Schedule the given \a results to be made available for this frame.
@@ -87,9 +91,9 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(RenderResult id) const
 
     \note The requested results might not be available if the underlying layer does not support
     them or if the layer does not contain any data that would make it necessary to produce the
-    requested results, in which case \l getRenderResult() will return a empty result.
+    requested results, in which case \l getRhiResource() returns an invalid handle.
 
-    \sa getRenderResult()
+    \sa getRhiResource()
 */
 
 void QSSGFrameData::scheduleRenderResults(RenderResults results) const
@@ -132,7 +136,10 @@ qsizetype QSSGFrameData::getAttachmentCount(QSSGResourceId userPassId) const
     return res ? qsizetype(res->colorAttachmentCount()) : 0;
 }
 
+#if QT_DEPRECATED_SINCE(6, 13)
 /*!
+    \deprecated [6.13] Use getRhiResource() instead.
+
     \return The renderable texture result from a user defined render pass with the given \a userPassId.
     If no matching user pass could be found, or if the user pass did not produce any renderable textures,
     an invalid Result is returned. Returns only depth texture and depth-stencil buffer if \a attachment
@@ -162,6 +169,7 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
     qWarning() << "Requested attachment" << attachmentSelector << "but user pass only has" << res->colorAttachmentCount() << "attachments.";
     return {};
 }
+#endif // QT_DEPRECATED_SINCE(6, 13)
 
 // Whether the result is produced in the current frame, either because it was
 // scheduled or because the renderer needs it itself.
@@ -194,15 +202,14 @@ static bool isRenderResultRequired(const QSSGLayerRenderPreparationResultFlags &
     pass producing it has run, so it is typically read by an extension with
     the \c Main \l {QSSGRenderExtension::RenderMode}{render mode}.
 
-    Unlike the pointers returned by getRenderResult(), the handle can be kept
-    across frames. The renderer can replace or rebuild the texture, for
-    example when the size of the View3D changes, and can release it once the
-    result is no longer produced. The handle then becomes invalid, so compare
-    it with the result of a new call to find out whether the texture has
-    changed, see QSSGRhiResourceHandle. In a frame where the result is not
-    produced, this function returns an invalid handle even if a handle kept
-    from an earlier frame is still valid, and the content of the texture is
-    undefined.
+    The handle can be kept across frames. The renderer can replace or rebuild
+    the texture, for example when the size of the View3D changes, and can
+    release it once the result is no longer produced. The handle then becomes
+    invalid, so compare it with the result of a new call to find out whether
+    the texture has changed, see QSSGRhiResourceHandle. In a frame where the
+    result is not produced, this function returns an invalid handle even if a
+    handle kept from an earlier frame is still valid, and the content of the
+    texture is undefined.
 
     \since 6.13
     \sa scheduleRenderResults(), QSSGRhiResourceHandle

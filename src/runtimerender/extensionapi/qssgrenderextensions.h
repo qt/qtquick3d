@@ -87,19 +87,25 @@ public:
         DepthAttachment = 0x8000,
     };
 
-    struct Result
+#if QT_DEPRECATED_SINCE(6, 13)
+    struct QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead") Result
     {
         QRhiTexture *texture = nullptr;
         QRhiRenderBuffer *buffer = nullptr;
     };
+#endif
 
     using TypeMask = QSSGRenderGraphObject::TypeT;
     static constexpr TypeMask NodeMask = QSSGRenderGraphObject::BaseType::Node;
 
     void scheduleRenderResults(RenderResults results) const;
 
+#if QT_DEPRECATED_SINCE(6, 13)
+    QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead")
     Result getRenderResult(RenderResult id) const;
+    QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead")
     Result getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const;
+#endif
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId resourceId) const;
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(RenderResult id) const;
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId userPassId, AttachmentSelector attachment) const;
