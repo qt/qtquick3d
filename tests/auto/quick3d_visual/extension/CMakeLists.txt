@@ -17,10 +17,12 @@ qt_internal_add_test(tst_qquick3dextension
         ../shared/util.cpp ../shared/util.h
         tst_extension.cpp
         testextension.cpp testextension.h
+        resultprobe.cpp resultprobe.h
     INCLUDE_DIRECTORIES
         ../shared
     LIBRARIES
         Qt::Gui
+        Qt::GuiPrivate
         Qt::Quick3DPrivate
         Qt::Quick3DRuntimeRenderPrivate
     TESTDATA ${test_data}

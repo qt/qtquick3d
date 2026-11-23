@@ -21,9 +21,12 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
     \brief A non-owning handle to an RHI resource created by the renderer.
 
     A QSSGRhiResourceHandle is returned by \l QSSGFrameData::getRhiResource().
-    It gives access to the RHI resource that backs a scene resource, such as
-    the QRhiTexture of a \l {QtQuick3D::ShaderImage}{ShaderImage} or the
-    QRhiBuffer of a \l {QtQuick3D::ShaderStorageBuffer}{ShaderStorageBuffer}.
+    It gives access to an RHI resource the renderer created, such as the
+    QRhiTexture of a \l {QtQuick3D::ShaderImage}{ShaderImage}, the QRhiBuffer
+    of a \l {QtQuick3D::ShaderStorageBuffer}{ShaderStorageBuffer}, a render
+    result such as the depth texture of a View3D, or an attachment of a
+    \l {QtQuick3D::RenderPass}{RenderPass}. Depending on the resource,
+    either texture(), buffer() or renderBuffer() returns it.
 
     \section1 Scene resources and RHI resources
 
@@ -36,8 +39,8 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
         \l QSSGResourceId, obtained with
         \l QQuick3DExtensionHelpers::getResourceId(). The id stays the same
         for as long as the object exists.
-    \li An \e{RHI resource} is the QRhiTexture or QRhiBuffer the renderer
-        creates for a scene resource. It is accessed through a
+    \li An \e{RHI resource} is the QRhiTexture, QRhiBuffer or
+        QRhiRenderBuffer the renderer creates for a scene resource. It is accessed through a
         QSSGRhiResourceHandle and identified by globalResourceId(), which is
         the QRhiResource::globalResourceId() of the RHI resource.
     \endlist
@@ -70,8 +73,9 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
     resource alive. The renderer retires the resource when it replaces it,
     when the scene resource is destroyed, and when the window's graphics
     resources are released. From then on isValid() returns \c false and
-    texture() and buffer() return \nullptr. A retired handle still compares
-    equal to its copies, so a stored handle can be compared with a new one:
+    texture(), buffer() and renderBuffer() return \nullptr. A retired handle
+    still compares equal to its copies, so a stored handle can be compared
+    with a new one:
 
     \code
     void MyExtension::prepareRender(QSSGFrameData &data)
@@ -85,12 +89,12 @@ QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QSSGRhiResourceHandlePrivate)
     }
     \endcode
 
-    The pointers returned by texture() and buffer() are not tracked. When the
-    renderer replaces or releases a resource during a frame, a pointer
-    obtained earlier stays usable until the end of that frame, but must not be
-    used after that. For a buffer registered by a buffer provider, this
-    depends on the provider destroying the buffer as described for
-    QSSGRenderExtensionHelpers::ResultOwnership.
+    The pointers returned by texture(), buffer() and renderBuffer() are not
+    tracked. When the renderer replaces or releases a resource during a
+    frame, a pointer obtained earlier stays usable until the end of that
+    frame, but must not be used after that. For a buffer registered by a
+    buffer provider, this depends on the provider destroying the buffer as
+    described for QSSGRenderExtensionHelpers::ResultOwnership.
 
     QSSGRhiResourceHandle may only be used on the render thread.
 
@@ -131,7 +135,7 @@ QSSGRhiResourceHandle &QSSGRhiResourceHandle::operator=(const QSSGRhiResourceHan
 */
 bool QSSGRhiResourceHandle::isValid() const noexcept
 {
-    return d && (d->texture || d->buffer);
+    return d && (d->texture || d->buffer || d->renderBuffer);
 }
 
 /*!
@@ -150,6 +154,20 @@ QRhiTexture *QSSGRhiResourceHandle::texture() const noexcept
 QRhiBuffer *QSSGRhiResourceHandle::buffer() const noexcept
 {
     return d ? d->buffer : nullptr;
+}
+
+/*!
+    \return The render buffer, or \nullptr if the handle is invalid or does
+    not refer to a render buffer.
+
+    A render buffer is returned for the depth-stencil attachment of a
+    \l {QtQuick3D::RenderPass}{RenderPass} that does not sample its depth.
+
+    \sa QSSGFrameData::AttachmentSelector
+*/
+QRhiRenderBuffer *QSSGRhiResourceHandle::renderBuffer() const noexcept
+{
+    return d ? d->renderBuffer : nullptr;
 }
 
 /*!
@@ -183,6 +201,12 @@ QSSGRhiResourceHandlePrivate::QSSGRhiResourceHandlePrivate(QRhiTexture *texture)
 QSSGRhiResourceHandlePrivate::QSSGRhiResourceHandlePrivate(QRhiBuffer *buffer)
     : buffer(buffer)
     , id(buffer->globalResourceId())
+{
+}
+
+QSSGRhiResourceHandlePrivate::QSSGRhiResourceHandlePrivate(QRhiRenderBuffer *renderBuffer)
+    : renderBuffer(renderBuffer)
+    , id(renderBuffer->globalResourceId())
 {
 }
 
@@ -224,6 +248,11 @@ QSSGRhiResourceHandle QSSGRhiResourceRegistry::handle(QRhiTexture *texture)
 QSSGRhiResourceHandle QSSGRhiResourceRegistry::handle(QRhiBuffer *buffer)
 {
     return handleImpl(buffer);
+}
+
+QSSGRhiResourceHandle QSSGRhiResourceRegistry::handle(QRhiRenderBuffer *renderBuffer)
+{
+    return handleImpl(renderBuffer);
 }
 
 void QSSGRhiResourceRegistry::retire(const QRhiResource *resource)

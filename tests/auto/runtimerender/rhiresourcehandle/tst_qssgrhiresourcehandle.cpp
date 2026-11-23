@@ -48,6 +48,7 @@ private Q_SLOTS:
     void extensionResultFromRenderer();
     void renderResultRebuilt();
     void managedTextureReleased();
+    void renderBufferRetired();
     void contextTeardown();
 
 private:
@@ -90,6 +91,7 @@ void tst_QSSGRhiResourceHandle::defaultHandle()
     QVERIFY(!handle.isValid());
     QCOMPARE(handle.texture(), nullptr);
     QCOMPARE(handle.buffer(), nullptr);
+    QCOMPARE(handle.renderBuffer(), nullptr);
     QCOMPARE(handle.globalResourceId(), 0u);
     QVERIFY(handle == QSSGRhiResourceHandle());
 }
@@ -555,6 +557,27 @@ void tst_QSSGRhiResourceHandle::managedTextureReleased()
     QVERIFY(handle.isValid());
     second.reset();
     QVERIFY(!handle.isValid());
+}
+
+void tst_QSSGRhiResourceHandle::renderBufferRetired()
+{
+    QSSGRhiResourceRegistry &registry = rhiContext().resourceRegistry();
+    std::unique_ptr<QRhiRenderBuffer> renderBuffer(m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, QSize(4, 4)));
+    QVERIFY(renderBuffer->create());
+
+    const QSSGRhiResourceHandle handle = registry.handle(renderBuffer.get());
+    QVERIFY(handle.isValid());
+    QCOMPARE(handle.renderBuffer(), renderBuffer.get());
+    QCOMPARE(handle.texture(), nullptr);
+    QCOMPARE(handle.buffer(), nullptr);
+    QCOMPARE(handle.globalResourceId(), renderBuffer->globalResourceId());
+    QVERIFY(registry.handle(renderBuffer.get()) == handle);
+
+    registry.retire(renderBuffer.get());
+    QVERIFY(!handle.isValid());
+    QCOMPARE(handle.renderBuffer(), nullptr);
+    QVERIFY(registry.handle(renderBuffer.get()) != handle);
+    registry.retire(renderBuffer.get());
 }
 
 void tst_QSSGRhiResourceHandle::contextTeardown()

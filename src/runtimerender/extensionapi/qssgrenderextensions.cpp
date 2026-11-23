@@ -9,6 +9,8 @@
 #include "private/qssgrenderimage_p.h"
 #include "private/qssgrenderbuffer_p.h"
 #include "private/qssgrenderbuffermanager_p.h"
+#include "private/qssgrhicontext_p.h"
+#include "qssgrhiresourcehandle_p.h"
 #include "qssgrendercontextcore.h"
 
 QT_BEGIN_NAMESPACE
@@ -22,6 +24,41 @@ QT_BEGIN_NAMESPACE
 */
 
 /*!
+    \enum QSSGFrameData::AttachmentSelector
+
+    Selects an attachment of a \l {QtQuick3D::RenderPass}{RenderPass}.
+
+    \value Attachment0 The first color attachment.
+    \value Attachment1 The second color attachment.
+    \value Attachment2 The third color attachment.
+    \value Attachment3 The fourth color attachment.
+    \value [since 6.13] DepthAttachment The depth attachment. This is a
+        texture when the render pass uses a DepthTextureAttachment, otherwise
+        the depth-stencil render buffer.
+
+    \sa getRhiResource(), getRenderResult()
+*/
+
+static QSSGRhiResourceRegistry &resourceRegistry(const QSSGRenderContextInterface &ctx)
+{
+    return QSSGRhiContextPrivate::get(ctx.rhiContext().get())->resourceRegistry();
+}
+
+// The render target of the user pass with the given id in the layer being
+// rendered, or null.
+static QSSGRhiRenderableTextureV2Ptr userPassRenderTarget(const QSSGRenderContextInterface &ctx, QSSGResourceId userPassId)
+{
+    QSSGRenderUserPass *userPassNode = QSSGRenderGraphObjectUtils::getResource<QSSGRenderUserPass>(userPassId);
+    QSSG_ASSERT(userPassNode && userPassNode->type == QSSGRenderGraphObject::Type::RenderPass, return {});
+
+    auto *data = QSSGLayerRenderData::getCurrent(*ctx.renderer());
+    if (QSSG_GUARD(data))
+        return data->requestUserRenderPassManager()->getUserPassTexureResult(*userPassNode);
+
+    return {};
+}
+
+/*!
     \return The renderable texture result from \a id. \nullptr if no matching \a id was found.
 
     \note Even if the function returns a non-null result, the returned QSSGRhiRenderableTexture
@@ -29,6 +66,8 @@ QT_BEGIN_NAMESPACE
 
     \note The returned value is only valid within the current frame. On each new frame
     the renderable will be reset and should therefore be queried again.
+
+    \sa getRhiResource()
 */
 QSSGFrameData::Result QSSGFrameData::getRenderResult(RenderResult id) const
 {
@@ -104,37 +143,131 @@ qsizetype QSSGFrameData::getAttachmentCount(QSSGResourceId userPassId) const
 
     \note The returned value is only valid within the current frame. On each new frame
     the renderable will be reset and should therefore be queried again.
+
+    \sa getRhiResource()
 */
 QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const
 {
-    QSSGRenderUserPass *userPassNode = QSSGRenderGraphObjectUtils::getResource<QSSGRenderUserPass>(userPassId);
-    QSSG_ASSERT(userPassNode && userPassNode->type == QSSGRenderGraphObject::Type::RenderPass, return Result{});
+    const QSSGRhiRenderableTextureV2Ptr res = userPassRenderTarget(*m_ctx, userPassId);
+    if (!res || !res->isValid())
+        return {};
 
-    QSSGRhiRenderableTextureV2Ptr res;
-    auto *data = QSSGLayerRenderData::getCurrent(*m_ctx->renderer());
-    if (QSSG_GUARD(data))
-        res = data->requestUserRenderPassManager()->getUserPassTexureResult(*userPassNode);
-
-    Result result;
+    if (attachment == AttachmentSelector::DepthAttachment)
+        return { res->getDepthTexture().texture(), res->getDepthStencil().get() };
 
     const quint32 attachmentSelector = static_cast<quint32>(attachment);
+    if (const qsizetype attachmentCount = res->colorAttachmentCount(); attachmentCount > qsizetype(attachmentSelector))
+        return { res->getColorTexture(attachmentSelector).texture(), res->getDepthStencil().get() };
 
-    if (res && res->isValid()) {
-        if (attachment == AttachmentSelector::DepthAttachment) {
-            result.texture = res->getDepthTexture().texture();
-            result.buffer = res->getDepthStencil().get();
-        } else {
-            if (const qsizetype attachmentCount = res->colorAttachmentCount(); attachmentCount > qsizetype(attachmentSelector)) {
-                // Get the selected attachment
-                result.texture = res->getColorTexture(attachmentSelector).texture();
-                result.buffer = res->getDepthStencil().get();
-            } else {
-                qWarning() << "Requested attachment" << attachmentSelector << "but user pass only has" << attachmentCount << "attachments.";
-            }
-        }
+    qWarning() << "Requested attachment" << attachmentSelector << "but user pass only has" << res->colorAttachmentCount() << "attachments.";
+    return {};
+}
+
+// Whether the result is produced in the current frame, either because it was
+// scheduled or because the renderer needs it itself.
+static bool isRenderResultRequired(const QSSGLayerRenderPreparationResultFlags &flags,
+                                   QSSGFrameData::RenderResult id)
+{
+    switch (id) {
+    case QSSGFrameData::RenderResult::AoTexture:
+        return flags.requiresSsaoPass();
+    case QSSGFrameData::RenderResult::DepthTexture:
+        return flags.requiresDepthTexture();
+    case QSSGFrameData::RenderResult::ScreenTexture:
+        return flags.requiresScreenTexture();
+    case QSSGFrameData::RenderResult::NormalTexture:
+        return flags.requiresNormalTexture();
+    case QSSGFrameData::RenderResult::MotionVectorTexture:
+        return flags.requiresMotionVectorPass();
+    }
+    return false;
+}
+
+/*!
+    \return A handle to the texture of the render result \a id, or an invalid
+    handle if the result is not produced in the current frame.
+
+    The renderer only produces the results that something in the frame needs,
+    so request the result with scheduleRenderResults() during
+    \l QSSGRenderExtension::prepareData(), in every frame it is needed, and
+    before calling this function. The texture contains the result once the
+    pass producing it has run, so it is typically read by an extension with
+    the \c Main \l {QSSGRenderExtension::RenderMode}{render mode}.
+
+    Unlike the pointers returned by getRenderResult(), the handle can be kept
+    across frames. The renderer can replace or rebuild the texture, for
+    example when the size of the View3D changes, and can release it once the
+    result is no longer produced. The handle then becomes invalid, so compare
+    it with the result of a new call to find out whether the texture has
+    changed, see QSSGRhiResourceHandle. In a frame where the result is not
+    produced, this function returns an invalid handle even if a handle kept
+    from an earlier frame is still valid, and the content of the texture is
+    undefined.
+
+    \since 6.13
+    \sa scheduleRenderResults(), QSSGRhiResourceHandle
+*/
+QSSGRhiResourceHandle QSSGFrameData::getRhiResource(RenderResult id) const
+{
+    const auto resultKey = QSSGRenderResult::toInternalRenderResultKey(id);
+    if (size_t(resultKey) > size_t(QSSGRenderResult::Key::MotionVectorTexture)) {
+        qWarning("QSSGFrameData::getRhiResource: Unknown render result %u.", quint32(id));
+        return {};
     }
 
-    return result;
+    auto *data = QSSGLayerRenderData::getCurrent(*m_ctx->renderer());
+    if (!QSSG_GUARD(data))
+        return {};
+
+    // The texture of a result is not released as soon as the result is no
+    // longer produced, so only hand it out in the frames where it is, and a
+    // valid handle never refers to the result of an earlier frame.
+    if (!isRenderResultRequired(data->layerPrepResult.getFlags(), id))
+        return {};
+
+    return resourceRegistry(*m_ctx).handle(data->getRenderResult(resultKey)->texture);
+}
+
+/*!
+    \return A handle to the \a attachment of the
+    \l {QtQuick3D::RenderPass}{RenderPass} with the given \a userPassId, or
+    an invalid handle if the render pass has no such attachment.
+
+    For a color attachment, QSSGRhiResourceHandle::texture() returns the
+    texture. For \l {QSSGFrameData::AttachmentSelector}{DepthAttachment}, the
+    handle refers to a texture if the render pass has a DepthTextureAttachment,
+    and to a render buffer, returned by QSSGRhiResourceHandle::renderBuffer(),
+    otherwise.
+
+    The handle can be kept across frames. It becomes invalid when the render
+    pass replaces the attachment, for example when the size of the View3D
+    changes, or when the render pass is destroyed. Compare it with the result
+    of a new call to find out whether the attachment has changed, see
+    QSSGRhiResourceHandle.
+
+    \since 6.13
+    \sa getAttachmentCount(), QSSGRhiResourceHandle
+*/
+QSSGRhiResourceHandle QSSGFrameData::getRhiResource(QSSGResourceId userPassId, AttachmentSelector attachment) const
+{
+    const QSSGRhiRenderableTextureV2Ptr res = userPassRenderTarget(*m_ctx, userPassId);
+    if (!res || !res->isValid())
+        return {};
+
+    auto &registry = resourceRegistry(*m_ctx);
+    if (attachment == AttachmentSelector::DepthAttachment) {
+        if (const auto &depthTexture = res->getDepthTexture(); depthTexture.isValid())
+            return registry.handle(depthTexture.texture());
+        return registry.handle(res->getDepthStencil().get());
+    }
+
+    const size_t index = static_cast<size_t>(attachment);
+    if (index < res->colorAttachmentCount())
+        return registry.handle(res->getColorTexture(int(index)).texture());
+
+    qWarning("QSSGFrameData::getRhiResource: Requested attachment %zu, but the render pass only has %zu.",
+             index, res->colorAttachmentCount());
+    return {};
 }
 
 /*!
@@ -144,12 +277,13 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
     \a resourceId identifies the scene resource, a
     \l {QtQuick3D::ShaderImage}{ShaderImage} or a
     \l {QtQuick3D::ShaderStorageBuffer}{ShaderStorageBuffer}; use
-    \l QQuick3DExtensionHelpers::getResourceId() to get it. The returned
-    handle refers to the QRhiTexture or QRhiBuffer the renderer created for
-    it, see QSSGRhiResourceHandle::texture() and
-    QSSGRhiResourceHandle::buffer(). The scene resource keeps its id when the
-    renderer replaces that RHI resource, so call this function again rather
-    than storing the result; see
+    \l QQuick3DExtensionHelpers::getResourceId() to get it. For the
+    attachments of a \l {QtQuick3D::RenderPass}{RenderPass}, use the overload
+    that takes an AttachmentSelector instead. The returned handle refers to
+    the QRhiTexture or QRhiBuffer the renderer created for it, see
+    QSSGRhiResourceHandle::texture() and QSSGRhiResourceHandle::buffer().
+    The scene resource keeps its id when the renderer replaces that RHI
+    resource, so call this function again rather than storing the result; see
     \l {QSSGRhiResourceHandle#Scene resources and RHI resources}{Scene resources and RHI resources}.
 
     The resource is shared by every View3D in the window, independent of which
@@ -215,7 +349,10 @@ QSSGRhiResourceHandle QSSGFrameData::getRhiResource(QSSGResourceId resourceId) c
         break;
     }
 
-    qWarning("QSSGFrameData::getRhiResource: The resource is not a ShaderImage or a ShaderStorageBuffer.");
+    if (object->type == QSSGRenderGraphObject::Type::RenderPass)
+        qWarning("QSSGFrameData::getRhiResource: The resource is a RenderPass; use the overload that takes an AttachmentSelector.");
+    else
+        qWarning("QSSGFrameData::getRhiResource: The resource is not a ShaderImage or a ShaderStorageBuffer.");
     return {};
 }
 

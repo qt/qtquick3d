@@ -47,6 +47,7 @@ public:
     [[nodiscard]] bool isValid() const noexcept;
     [[nodiscard]] QRhiTexture *texture() const noexcept;
     [[nodiscard]] QRhiBuffer *buffer() const noexcept;
+    [[nodiscard]] QRhiRenderBuffer *renderBuffer() const noexcept;
     [[nodiscard]] quint64 globalResourceId() const noexcept;
 
 private:
@@ -100,6 +101,8 @@ public:
     Result getRenderResult(RenderResult id) const;
     Result getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const;
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId resourceId) const;
+    [[nodiscard]] QSSGRhiResourceHandle getRhiResource(RenderResult id) const;
+    [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId userPassId, AttachmentSelector attachment) const;
 
     qsizetype getAttachmentCount(QSSGResourceId userPassId) const;
 

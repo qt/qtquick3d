@@ -34,6 +34,7 @@ class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRhiResourceHandlePrivate : public QShare
 public:
     explicit QSSGRhiResourceHandlePrivate(QRhiTexture *texture);
     explicit QSSGRhiResourceHandlePrivate(QRhiBuffer *buffer);
+    explicit QSSGRhiResourceHandlePrivate(QRhiRenderBuffer *renderBuffer);
 
     [[nodiscard]] QSSGRhiResourceHandle handle() { return QSSGRhiResourceHandle(this); }
 
@@ -41,10 +42,12 @@ public:
     {
         texture = nullptr;
         buffer = nullptr;
+        renderBuffer = nullptr;
     }
 
     QRhiTexture *texture = nullptr;
     QRhiBuffer *buffer = nullptr;
+    QRhiRenderBuffer *renderBuffer = nullptr;
     quint64 id = 0;
 };
 
@@ -61,6 +64,7 @@ public:
 
     [[nodiscard]] QSSGRhiResourceHandle handle(QRhiTexture *texture);
     [[nodiscard]] QSSGRhiResourceHandle handle(QRhiBuffer *buffer);
+    [[nodiscard]] QSSGRhiResourceHandle handle(QRhiRenderBuffer *renderBuffer);
 
     // Must be called before the resource is released or replaced. Does not
     // dereference the resource, so it may already have been deleted.
