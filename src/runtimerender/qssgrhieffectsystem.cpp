@@ -573,6 +573,35 @@ void QSSGRhiEffectSystem::bindShaderCmd(const QSSGBindShader *inCmd, const QSSGR
     QSSGRhiContextStats::get(*rhiContext).registerEffectShaderGenerationTime(timer.elapsed());
 }
 
+// A dummy texture of the type the shaders declare the sampler with, so that a
+// missing cube map, for example, is not replaced by a 2D texture.
+static QRhiTexture *dummyTextureForSampler(QSSGRhiContext *rhiContext, const QSSGRhiShaderPipeline &pipeline,
+                                           const QByteArray &name, QRhiResourceUpdateBatch *rub, quint8 viewCount)
+{
+    QShaderDescription::VariableType type = QShaderDescription::Sampler2D;
+    for (auto stage = pipeline.cbeginStages(); stage != pipeline.cendStages(); ++stage) {
+        const auto samplers = stage->shader().description().combinedImageSamplers();
+        const auto it = std::find_if(samplers.cbegin(), samplers.cend(),
+                                     [&name](const QShaderDescription::InOutVariable &var) { return var.name == name; });
+        if (it != samplers.cend()) {
+            type = it->type;
+            break;
+        }
+    }
+
+    switch (type) {
+    case QShaderDescription::SamplerCube:
+    case QShaderDescription::SamplerCubeArray:
+        return rhiContext->dummyTexture(QRhiTexture::CubeMap, rub);
+    case QShaderDescription::Sampler3D:
+        return rhiContext->dummyTexture(QRhiTexture::ThreeDimensional, rub);
+    case QShaderDescription::Sampler2DArray:
+        return rhiContext->dummyTexture({}, rub, QSize(64, 64), Qt::black, qMax(2, int(viewCount)));
+    default:
+        return rhiContext->dummyTexture({}, rub);
+    }
+}
+
 void QSSGRhiEffectSystem::renderCmd(const QSSGRenderEffect *inEffect, QSSGRhiEffectTexture *inTexture, QSSGRhiEffectTexture *target, quint8 viewCount)
 {
     if (!m_currentShaderPipeline)
@@ -634,7 +663,9 @@ void QSSGRhiEffectSystem::renderCmd(const QSSGRenderEffect *inEffect, QSSGRhiEff
             continue;
         qCDebug(lcEffectSystem) << "    -> texture binding" << binding << "for" << rhiTex.name;
         // Make sure to bind all samplers even if the texture is missing, otherwise we can get crash on some graphics APIs
-        QRhiTexture *texture = rhiTex.texture ? rhiTex.texture : rhiContext->dummyTexture({}, rub);
+        QRhiTexture *texture = rhiTex.texture ? rhiTex.texture
+                                              : dummyTextureForSampler(rhiContext.get(), *m_currentShaderPipeline,
+                                                                       rhiTex.name, rub, viewCount);
         bindings.addTexture(binding,
                             QRhiShaderResourceBinding::FragmentStage,
                             texture,
