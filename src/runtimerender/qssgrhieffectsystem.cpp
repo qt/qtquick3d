@@ -623,7 +623,6 @@ void QSSGRhiEffectSystem::renderCmd(const QSSGRenderEffect *inEffect, QSSGRhiEff
     m_currentUBufData = nullptr;
 
     QRhiResourceUpdateBatch *rub = rhiContext->rhi()->nextResourceUpdateBatch();
-    renderer->rhiQuadRenderer()->prepareQuad(rhiContext.get(), rub);
 
     // do resource bindings
     const QRhiShaderResourceBinding::StageFlags VISIBILITY_ALL =
@@ -643,6 +642,10 @@ void QSSGRhiEffectSystem::renderCmd(const QSSGRenderEffect *inEffect, QSSGRhiEff
     }
     bindings.addUniformBuffer(0, VISIBILITY_ALL, dcd.ubuf);
     m_currentShaderPipeline->applyAndClearStorageBindings(VISIBILITY_ALL, bindings);
+
+    // Submits the batch, so this must come after the dummy textures above have
+    // queued their contents into it.
+    renderer->rhiQuadRenderer()->prepareQuad(rhiContext.get(), rub);
 
     QRhiShaderResourceBindings *srb = rhiCtxD->srb(bindings);
 
