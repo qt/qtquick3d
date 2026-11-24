@@ -396,9 +396,9 @@ The following table lists how the types are mapped:
 \li vec2
 \li
 \row
-\li TextureInput
+\li Texture
 \li sampler2D
-\li
+\li samplerCube for a \l CubeMapTexture
 \endtable
 
 \section2 Improving the example
@@ -894,10 +894,8 @@ Item {
             materials: CustomMaterial {
                 vertexShader: "material.vert"
                 fragmentShader: "material.frag"
-                property TextureInput someTextureMap: TextureInput {
-                    texture: Texture {
-                        source: "qt_logo_rect.png"
-                    }
+                property Texture someTextureMap: Texture {
+                    source: "qt_logo_rect.png"
                 }
             }
         }
@@ -949,8 +947,7 @@ available in the fragment stage as well:
 \row \li \qml
 materials: CustomMaterial {
     fragmentShader: "material.frag"
-    property TextureInput someTextureMap: TextureInput {
-        texture: Texture {
+    property Texture someTextureMap: Texture {
         source: "qt_logo_rect.png"
     }
 }
@@ -984,14 +981,13 @@ vertex stage, values retrieved from sampling textures, and on hardcoded values.
 
 As the previous example shows, exposing a texture to the vertex, fragment, or both shaders
 is very similar to scalar and vector uniform values: a QML property with the type \l
-TextureInput will automatically get associated with a \c sampler2D in the shader code. As
-always, there is no need to declare this sampler in the shader code.
+Texture will automatically get associated with a \c sampler2D in the shader code. As
+always, there is no need to declare this sampler in the shader code. Properties of the \l
+TextureInput type, which references a \l Texture, are also supported for compatibility.
 
-A \l TextureInput references a \l Texture, with an additional
-\l{TextureInput::enabled}{enabled} property.  A \l Texture can source its data in three
-ways: \l{Texture::source}{from an image file}, \l{Texture::sourceItem}{from a texture with
-live Qt Quick content}, or \l{Texture::textureData}{can be provided from C++} via
-QQuick3DTextureData.
+A \l Texture can source its data in three ways: \l{Texture::source}{from an image file},
+\l{Texture::sourceItem}{from a texture with live Qt Quick content}, or
+\l{Texture::textureData}{can be provided from C++} via QQuick3DTextureData.
 
 \note When it comes to \l Texture properties, the source, tiling, and filtering related
 ones are the only ones that are taken into account implicitly with custom materials, as
@@ -1019,23 +1015,21 @@ Item {
             eulerRotation.x: 30
             materials: CustomMaterial {
                 fragmentShader: "material.frag"
-                property TextureInput someTextureMap: TextureInput {
-                    texture: Texture {
-                        sourceItem: Rectangle {
-                            width: 512; height: 512
-                            color: "red"
-                            Rectangle {
-                                width: 32; height: 32
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 150
-                                color: "gray";
-                                NumberAnimation on rotation { from: 0; to: 360; duration: 3000; loops: -1 }
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                text: "Texture Map"
-                                font.pointSize: 16
-                            }
+                property Texture someTextureMap: Texture {
+                    sourceItem: Rectangle {
+                        width: 512; height: 512
+                        color: "red"
+                        Rectangle {
+                            width: 32; height: 32
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 150
+                            color: "gray";
+                            NumberAnimation on rotation { from: 0; to: 360; duration: 3000; loops: -1 }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Texture Map"
+                            font.pointSize: 16
                         }
                     }
                 }
@@ -1184,12 +1178,8 @@ void MAIN()
 materials: CustomMaterial {
     vertexShader: "material.vert"
     fragmentShader: "material.frag"
-    property TextureInput normalMap: TextureInput {
-        texture: Texture { source: "normalmap.jpg" }
-    }
-    property TextureInput heightMap: TextureInput {
-        texture: Texture { source: "heightmap.png" }
-    }
+    property Texture normalMap: Texture { source: "normalmap.jpg" }
+    property Texture heightMap: Texture { source: "heightmap.png" }
 }
 \endqml
 \li \image quick3d-custom-tex4.jpg

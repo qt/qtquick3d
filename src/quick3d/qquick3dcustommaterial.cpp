@@ -198,21 +198,38 @@ QT_BEGIN_NAMESPACE
     \li QMatrix4x4, \l{QtQml::Qt::matrix4x4()}{matrix4x4} -> mat4
     \li QQuaternion, \l{QtQml::Qt::quaternion()}{quaternion} -> vec4, scalar value is \c w
 
-    \li TextureInput -> sampler2D or samplerCube, depending on whether \l
-    Texture or \l CubeMapTexture is used in the texture property of the
-    TextureInput. Setting the \l{TextureInput::enabled}{enabled} property to
-    false leads to exposing a dummy texture to the shader, meaning the shaders
-    are still functional but will sample a texture with opaque black image
-    content. Pay attention to the fact that properties for samplers must always
-    reference a \l TextureInput object, not a \l Texture directly. When it
-    comes to the \l Texture properties, the source, tiling, and filtering
-    related ones are the only ones that are taken into account implicitly with
-    custom materials, as the rest (such as, UV transformations) is up to the
-    custom shaders to implement as they see fit.
+    \li \l Texture -> a sampler whose type follows the texture: samplerCube
+    for a \l CubeMapTexture, sampler3D when the texture data has a depth,
+    and sampler2D otherwise. For a texture with a
+    \l{Texture::textureProvider}{textureProvider}, the provider's
+    \l{TextureProviderExtension::samplerHint}{samplerHint} decides the type
+    instead, which also allows sampler2DArray, samplerCubeArray, and
+    samplerBuffer. Properties of the \l Texture type are supported since
+    Qt 6.13; earlier versions require a \l TextureInput.
+
+    A null property has no texture to take the sampler type from, so the
+    declared type of the property is used: a property declared as
+    \l CubeMapTexture is a samplerCube while it is null, and any other is a
+    sampler2D. Declare a property that will hold a cube map as
+    \l CubeMapTexture, so that the shader code sampling it stays valid before
+    the texture is assigned. A null property exposes a dummy texture of the
+    declared type to the shader, meaning the shaders are still functional
+    but will sample a texture with opaque black image content.
+
+    When it comes to the \l Texture properties, the source, tiling, and
+    filtering related ones are the only ones that are taken into account
+    implicitly with custom materials, as the rest (such as, UV
+    transformations) is up to the custom shaders to implement as they see
+    fit.
+
+    \li TextureInput -> the same as for the \l Texture it references. This is
+    deprecated, and supported for compatibility. Setting its
+    \l{TextureInput::enabled}{enabled} property to false has the same effect
+    as a null texture.
 
     \li \l ShaderImage -> a GLSL image (such as \c image2D or
     \c uimage3D), declared in the shader with the \c SHADER_IMAGE macro.
-    Unlike \l TextureInput, a \l ShaderImage is meant to be read and/or
+    Unlike \l Texture, a \l ShaderImage is meant to be read and/or
     written directly with \c imageLoad()/imageStore() rather than sampled.
 
     \li \l ShaderStorageBuffer -> a shader storage buffer, declared in
@@ -223,10 +240,11 @@ QT_BEGIN_NAMESPACE
 
     \section1 Reading and writing images and buffers
 
-    In addition to sampling textures via \l TextureInput, a CustomMaterial's
-    shaders can read and/or write a \l ShaderImage or a \l ShaderStorageBuffer
-    directly, using the same \c{SHADER_IMAGE}/\c{STORAGE_BUFFER} mechanism
-    available to a \l ComputePass:
+    In addition to sampling textures via \l Texture properties, a
+    CustomMaterial's shaders can read and/or write a \l ShaderImage or a
+    \l ShaderStorageBuffer directly, using the same
+    \c{SHADER_IMAGE}/\c{STORAGE_BUFFER} mechanism available to a
+    \l ComputePass:
 
     \qml
     CustomMaterial {
@@ -284,10 +302,7 @@ QT_BEGIN_NAMESPACE
         property real time: 0.0
         property real amplitude: 5.0
         property real alpha: 1.0
-        property TextureInput tex: TextureInput {
-            enabled: true
-            texture: Texture { source: "image.png" }
-        }
+        property Texture tex: Texture { source: "image.png" }
 
         shadingMode: CustomMaterial.Unshaded
         sourceBlend: alpha < 1.0 ? CustomMaterial.SrcAlpha : CustomMaterial.NoBlend

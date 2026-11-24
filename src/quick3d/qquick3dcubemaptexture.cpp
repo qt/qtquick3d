@@ -23,10 +23,8 @@ QT_BEGIN_NAMESPACE
 
     \qml
     CustomMaterial {
-        property TextureInput customTexture: TextureInput {
-            texture: CubeMapTexture {
-                source: "cubemap.ktx"
-            }
+        property Texture customTexture: CubeMapTexture {
+            source: "cubemap.ktx"
         }
         fragmentShader: "shader.frag"
     }

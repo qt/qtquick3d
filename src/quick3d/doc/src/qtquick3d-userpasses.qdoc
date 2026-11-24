@@ -791,9 +791,7 @@ RenderOutputProvider {
 
 // Use in a material
 CustomMaterial {
-    property TextureInput inputTex: TextureInput {
-        texture: Texture { textureProvider: intermediateProvider }
-    }
+    property Texture inputTex: Texture { textureProvider: intermediateProvider }
     fragmentShader: "process.frag"
 }
 \endqml
@@ -853,12 +851,10 @@ View3D {
         layers: ContentLayer.Layer10
         geometry: PlaneGeometry { }
         materials: CustomMaterial {
-            property TextureInput input: TextureInput {
-                texture: Texture {
-                    textureProvider: RenderOutputProvider {
-                        textureSource: RenderOutputProvider.UserPassTexture
-                        renderPass: scenePass
-                    }
+            property Texture input: Texture {
+                textureProvider: RenderOutputProvider {
+                    textureSource: RenderOutputProvider.UserPassTexture
+                    renderPass: scenePass
                 }
             }
             fragmentShader: "effect1.frag"
@@ -869,12 +865,10 @@ View3D {
         layers: ContentLayer.Layer11
         geometry: PlaneGeometry { }
         materials: CustomMaterial {
-            property TextureInput input: TextureInput {
-                texture: Texture {
-                    textureProvider: RenderOutputProvider {
-                        textureSource: RenderOutputProvider.UserPassTexture
-                        renderPass: process1
-                    }
+            property Texture input: Texture {
+                textureProvider: RenderOutputProvider {
+                    textureSource: RenderOutputProvider.UserPassTexture
+                    renderPass: process1
                 }
             }
             fragmentShader: "effect2.frag"
@@ -1512,19 +1506,10 @@ Model {
     }
 
     materials: CustomMaterial {
-        // Texture inputs for G-buffers
-        property TextureInput gbuffer0: TextureInput {
-            enabled: true
-            texture: Texture { textureProvider: gbuffer0Provider }
-        }
-        property TextureInput gbuffer1: TextureInput {
-            enabled: true
-            texture: Texture { textureProvider: gbuffer1Provider }
-        }
-        property TextureInput gbuffer2: TextureInput {
-            enabled: true
-            texture: Texture { textureProvider: gbuffer2Provider }
-        }
+        // Textures for the G-buffers
+        property Texture gbuffer0: Texture { textureProvider: gbuffer0Provider }
+        property Texture gbuffer1: Texture { textureProvider: gbuffer1Provider }
+        property Texture gbuffer2: Texture { textureProvider: gbuffer2Provider }
 
         shadingMode: CustomMaterial.Unshaded
         fragmentShader: "lighting.frag"
@@ -1788,13 +1773,11 @@ View3D {
         layers: ContentLayer.Layer13
         geometry: PlaneGeometry { plane: PlaneGeometry.XY }
         materials: CustomMaterial {
-            property TextureInput gbuffer0: TextureInput {
-                texture: Texture {
-                    textureProvider: RenderOutputProvider {
-                        textureSource: RenderOutputProvider.UserPassTexture
-                        renderPass: gbufferPass
-                        attachmentSelector: RenderOutputProvider.Attachment0
-                    }
+            property Texture gbuffer0: Texture {
+                textureProvider: RenderOutputProvider {
+                    textureSource: RenderOutputProvider.UserPassTexture
+                    renderPass: gbufferPass
+                    attachmentSelector: RenderOutputProvider.Attachment0
                 }
             }
             // ... other G-buffer inputs
@@ -2071,12 +2054,10 @@ Model {
     layers: ContentLayer.Layer10
     geometry: PlaneGeometry { }
     materials: CustomMaterial {
-        property TextureInput depthInput: TextureInput {
-            // depthProvider is the id of a RenderOutputProvider that exposes
-            // depthTex as a sampleable texture (see "Render Output Provider"
-            // earlier in this page).
-            texture: Texture { textureProvider: depthProvider }
-        }
+        // depthProvider is the id of a RenderOutputProvider that exposes
+        // depthTex as a sampleable texture (see "Render Output Provider"
+        // earlier in this page).
+        property Texture depthInput: Texture { textureProvider: depthProvider }
         fragmentShader: "edge_detect.frag"
         // Shader samples depth, computes gradients, draws edges
     }

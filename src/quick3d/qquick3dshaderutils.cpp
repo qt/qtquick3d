@@ -74,6 +74,7 @@ Q_LOGGING_CATEGORY(lcSubRenderPass, "qt.quick3d.subrenderpass")
     \inherits QtObject
     \inqmlmodule QtQuick3D
     \brief Specifies a texture exposed to the shaders of a CustomMaterial or Effect.
+    \deprecated [6.13] Declare a property of the \l Texture type instead.
 
     This is a type which can be used for exposing a \l Texture to a shader, either
     in the \l{Pass}{render pass} of an \l Effect, or in a \l CustomMaterial. It exists
@@ -83,6 +84,22 @@ Q_LOGGING_CATEGORY(lcSubRenderPass, "qt.quick3d.subrenderpass")
     When a TextureInput property is declared in an \l Effect or a \l CustomMaterial,
     it will automatically be available as a sampler in all shaders by its property
     name.
+
+    A property of the \l Texture type is exposed to the shaders in the same way,
+    so the wrapper is no longer needed. Declare the property with the \l Texture
+    type, or a subtype such as \l CubeMapTexture, and assign the texture to it
+    directly. Instead of disabling a TextureInput, set the property to null,
+    which exposes the same dummy texture to the shaders.
+
+    \qml
+    // Deprecated
+    property TextureInput tex: TextureInput {
+        texture: Texture { source: "image.png" }
+    }
+
+    // Recommended
+    property Texture tex: Texture { source: "image.png" }
+    \endqml
 */
 /*!
     \qmlproperty Texture TextureInput::texture
@@ -149,7 +166,7 @@ Q_LOGGING_CATEGORY(lcSubRenderPass, "qt.quick3d.subrenderpass")
     This can be used for sharing intermediate results between the different passes of an
     effect.
 
-    \sa TextureInput
+    \sa Texture
 */
 /*!
     \qmlproperty Buffer BufferInput::buffer
