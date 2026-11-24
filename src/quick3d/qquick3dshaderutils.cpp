@@ -681,6 +681,21 @@ MetaTypeList supportedMetatypes()
     return {std::begin(qssg_metatype_list), std::end(qssg_metatype_list)};
 }
 
+bool isTextureType(QMetaType type)
+{
+    // A null property value has no object type to check, so this goes by the
+    // declared type.
+    if (!(type.flags() & QMetaType::PointerToQObject))
+        return false;
+    const QMetaObject *metaObject = type.metaObject();
+    return metaObject && metaObject->inherits(&QQuick3DTexture::staticMetaObject);
+}
+
+QQuick3DTexture *textureFromValue(const QVariant &value)
+{
+    return qobject_cast<QQuick3DTexture *>(value.value<QObject *>());
+}
+
 QByteArray toShaderFormat(QQuick3DShaderImage::ImageFormat imageFormat)
 {
     switch (imageFormat) {
@@ -802,8 +817,8 @@ bool resolveResourceProperties(const QObject *owner, const QList<QSSGBaseTypePro
         const QVariant v = p.read(owner);
         if (!v.isValid())
             continue;
-        if (v.metaType().id() == qMetaTypeId<QQuick3DTexture *>()) {
-            QQuick3DTexture *tex = v.value<QQuick3DTexture *>();
+        if (isTextureType(v.metaType())) {
+            QQuick3DTexture *tex = textureFromValue(v);
             QSSGRenderImage *ri = tex ? static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(tex)->spatialNode) : nullptr;
             prop.value = QVariant::fromValue(ri);
         } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
@@ -856,8 +871,8 @@ void updateResourceProperties(const QObject *owner, const QList<QSSGBaseTypeProp
         const QVariant v = p.read(owner);
         if (!v.isValid())
             continue;
-        if (v.metaType().id() == qMetaTypeId<QQuick3DTexture *>()) {
-            QQuick3DTexture *tex = v.value<QQuick3DTexture *>();
+        if (isTextureType(v.metaType())) {
+            QQuick3DTexture *tex = textureFromValue(v);
             QSSGRenderImage *ri = tex ? static_cast<QSSGRenderImage *>(QQuick3DObjectPrivate::get(tex)->spatialNode) : nullptr;
             prop.value = QVariant::fromValue(ri);
         } else if (v.metaType().id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
@@ -2251,8 +2266,9 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
             addPropertyWatcher(property, DirtyPropertyHint::Value);
     } else {
         if (propType.id() >= QMetaType::User) {
-            if (propType.id() == qMetaTypeId<QQuick3DTexture *>()) {
-                if (QQuick3DTexture *texture = property.read(m_owner).value<QQuick3DTexture *>()) {
+            if (QSSGShaderUtils::isTextureType(propType)) {
+                // Also covers properties declared with a subclass, such as CubeMapTexture.
+                if (QQuick3DTexture *texture = QSSGShaderUtils::textureFromValue(propValue)) {
                     result = addTextureToUniforms(name, texture, propertyIndex);
                     if (addWatchers)
                         addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);

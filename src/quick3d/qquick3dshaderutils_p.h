@@ -55,6 +55,10 @@ struct ShaderType
 Q_QUICK3D_EXPORT QByteArray uniformTypeName(QMetaType type);
 Q_QUICK3D_EXPORT QByteArray uniformTypeName(QSSGRenderShaderValue::Type type);
 Q_QUICK3D_EXPORT QSSGRenderShaderValue::Type uniformType(QMetaType type);
+// True for a pointer to Texture or one of its subclasses, such as CubeMapTexture.
+Q_QUICK3D_EXPORT bool isTextureType(QMetaType type);
+// The texture held by a property value of such a type, or null.
+Q_QUICK3D_EXPORT QQuick3DTexture *textureFromValue(const QVariant &value);
 }
 
 class Q_QUICK3D_EXPORT QQuick3DShaderUtilsTextureInput : public QQuick3DObject
