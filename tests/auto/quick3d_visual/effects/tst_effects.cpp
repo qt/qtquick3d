@@ -3,6 +3,7 @@
 
 #include <QTest>
 #include <QQuickView>
+#include <QRegularExpression>
 
 #include "../shared/util.h"
 
@@ -20,14 +21,22 @@ static constexpr int FUZZ = 5;
 void tst_Effects::nullTexture_data()
 {
     QTest::addColumn<QString>("file");
-    QTest::newRow("2d") << QStringLiteral("null_texture.qml");
+    QTest::addColumn<bool>("missingImage");
+    QTest::newRow("2d") << QStringLiteral("null_texture.qml") << false;
+    // Binding a 2D dummy texture to the cube sampler happens to read as black as
+    // well, so this needs the graphics API validation layer to fail without the
+    // dummy cube map.
+    QTest::newRow("missing-cube") << QStringLiteral("missing_cube_texture.qml") << true;
 }
 
 void tst_Effects::nullTexture()
 {
-    // A sampler without a texture gets a dummy texture, which must have been
-    // filled with opaque black before the effect samples it.
+    // A sampler without a texture gets a dummy texture of the sampler's type,
+    // which must have been filled with opaque black before the effect samples it.
     QFETCH(QString, file);
+    QFETCH(bool, missingImage);
+    if (missingImage)
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Failed to load image")));
     QScopedPointer<QQuickView> view(createView(file, QSize(400, 400)));
     QVERIFY(view);
     QVERIFY(QTest::qWaitForWindowExposed(view.data()));
