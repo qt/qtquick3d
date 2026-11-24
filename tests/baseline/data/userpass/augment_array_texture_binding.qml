@@ -73,11 +73,9 @@ Item {
                 // Declared as a sampler2DArray because of the hint, but with
                 // textureSource left at None the provider produces nothing, so
                 // there is no texture to bind.
-                property TextureInput arrayMap: TextureInput {
-                    texture: Texture {
-                        textureProvider: RenderOutputProvider {
-                            samplerHint: TextureProviderExtension.Sampler2DArray
-                        }
+                property Texture arrayMap: Texture {
+                    textureProvider: RenderOutputProvider {
+                        samplerHint: TextureProviderExtension.Sampler2DArray
                     }
                 }
             }

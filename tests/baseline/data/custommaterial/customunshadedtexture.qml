@@ -23,12 +23,9 @@ Rectangle {
             source: "#Cone"
             materials: [
                 CustomMaterial {
-                    TextureInput {
-                        id: texInput
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    Texture {
+                        id: sharedTexture
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
 
                     shadingMode: CustomMaterial.Unshaded
@@ -36,7 +33,7 @@ Rectangle {
                     fragmentShader: "customunshadedtexture.frag"
                     property real coordXFactor: 1.0
                     property real coordYFactor: 1.0
-                    property TextureInput tex: texInput
+                    property Texture tex: sharedTexture
                 }
             ]
         }
@@ -52,7 +49,7 @@ Rectangle {
                     fragmentShader: "customunshadedtexture.frag"
                     property real coordXFactor: 0.5
                     property real coordYFactor: 0.8
-                    property TextureInput tex: texInput
+                    property Texture tex: sharedTexture
                 }
             ]
         }

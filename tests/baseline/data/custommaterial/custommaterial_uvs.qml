@@ -40,17 +40,11 @@ Rectangle {
                     fragmentShader: "custommaterial_uvs.frag"
                     property vector2d offset0: Qt.vector2d(0, 0)
                     property vector2d offset1: Qt.vector2d(0, 0)
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    property Texture tex1: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
-                    property TextureInput tex2: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/rgba.png"
-                        }
+                    property Texture tex2: Texture {
+                        source: "../shared/maps/rgba.png"
                     }
                 }
             ]
@@ -67,17 +61,11 @@ Rectangle {
                     fragmentShader: "custommaterial_uvs.frag"
                     property vector2d offset0: Qt.vector2d(0.5, 0)
                     property vector2d offset1: Qt.vector2d(0.5, 0.5)
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    property Texture tex1: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
-                    property TextureInput tex2: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/rgba.png"
-                        }
+                    property Texture tex2: Texture {
+                        source: "../shared/maps/rgba.png"
                     }
                 }
             ]

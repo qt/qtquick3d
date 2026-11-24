@@ -43,17 +43,11 @@ Rectangle {
                 CustomMaterial {
                     vertexShader: "custommaterial_normals.vert"
                     fragmentShader: "custommaterial_normals.frag"
-                    property TextureInput heightMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/heightmap.png"
-                        }
+                    property Texture heightMap: Texture {
+                        source: "../shared/maps/heightmap.png"
                     }
-                    property TextureInput normalMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/wrinkles_normal.jpg"
-                        }
+                    property Texture normalMap: Texture {
+                        source: "../shared/maps/wrinkles_normal.jpg"
                     }
                 }
             ]

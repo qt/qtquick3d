@@ -47,37 +47,25 @@ Rectangle {
             materials: [ CustomMaterial {
                     fragmentShader: "custommaterial_ibl2.frag"
 
-                    property TextureInput baseColorMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../lighting/maps/metallic/basecolor.jpg"
-                            generateMipmaps: true
-                            mipFilter: Texture.Linear
-                        }
+                    property Texture baseColorMap: Texture {
+                        source: "../lighting/maps/metallic/basecolor.jpg"
+                        generateMipmaps: true
+                        mipFilter: Texture.Linear
                     }
-                    property TextureInput metalnessMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../lighting/maps/metallic/metallic.jpg"
-                            generateMipmaps: true
-                            mipFilter: Texture.Linear
-                        }
+                    property Texture metalnessMap: Texture {
+                        source: "../lighting/maps/metallic/metallic.jpg"
+                        generateMipmaps: true
+                        mipFilter: Texture.Linear
                     }
-                    property TextureInput roughnessMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../lighting/maps/metallic/roughness.jpg"
-                            generateMipmaps: true
-                            mipFilter: Texture.Linear
-                        }
+                    property Texture roughnessMap: Texture {
+                        source: "../lighting/maps/metallic/roughness.jpg"
+                        generateMipmaps: true
+                        mipFilter: Texture.Linear
                     }
-                    property TextureInput normalMap: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../lighting/maps/metallic/normal.jpg"
-                            generateMipmaps: true
-                            mipFilter: Texture.Linear
-                        }
+                    property Texture normalMap: Texture {
+                        source: "../lighting/maps/metallic/normal.jpg"
+                        generateMipmaps: true
+                        mipFilter: Texture.Linear
                     }
                 }
             ]

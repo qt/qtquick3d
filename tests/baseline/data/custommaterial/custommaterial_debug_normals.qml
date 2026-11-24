@@ -44,11 +44,8 @@ Rectangle {
             source: "#Sphere"
             position: Qt.vector3d(-100, 0, 0)
             materials: CustomMaterial {
-                property TextureInput normalMap: TextureInput {
-                    enabled: true
-                    texture: Texture {
-                        source: "../shared/maps/RibsNormal.png"
-                    }
+                property Texture normalMap: Texture {
+                    source: "../shared/maps/RibsNormal.png"
                 }
                 fragmentShader: "custommaterial_debug_normals.frag"
             }
@@ -60,12 +57,7 @@ Rectangle {
             source: "#Sphere"
             position: Qt.vector3d(100, 0, 0)
             materials: CustomMaterial {
-                property TextureInput normalMap: TextureInput {
-                    enabled: false
-                    texture: Texture {
-                        source: "../shared/maps/RibsNormal.png"
-                    }
-                }
+                property Texture normalMap
                 fragmentShader: "custommaterial_debug_normals.frag"
             }
         }

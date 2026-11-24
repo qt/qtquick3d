@@ -47,7 +47,7 @@ Rectangle {
                 position: camera.position
                 scale: Qt.vector3d(20, 20, 20)
                 materials: CustomMaterial {
-                    property TextureInput skybox: TextureInput { texture: skyboxTexture }
+                    property Texture skybox: skyboxTexture
                     cullMode: Material.FrontFaceCulling
                     shadingMode: CustomMaterial.Unshaded
                     vertexShader: "basicskybox.vert"

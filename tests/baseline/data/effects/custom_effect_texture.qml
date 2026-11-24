@@ -15,9 +15,7 @@ GridView {
 
     Effect {
         id: e0
-        property TextureInput tex: TextureInput {
-            texture: Texture { source: "../shared/maps/rgba.png" }
-        }
+        property Texture tex: Texture { source: "../shared/maps/rgba.png" }
         passes: Pass {
             shaders: Shader {
                 stage: Shader.Fragment
@@ -26,13 +24,10 @@ GridView {
         }
     }
 
-    // now with the TextureInput set to enabled=false
+    // now with no texture
     Effect {
         id: e1
-        property TextureInput tex: TextureInput {
-            enabled: false
-            texture: Texture { source: "../shared/maps/rgba.png" }
-        }
+        property Texture tex
         passes: Pass {
             shaders: Shader {
                 stage: Shader.Fragment
@@ -41,10 +36,10 @@ GridView {
         }
     }
 
-    // enabled TextureInput but null texture in it
+    // a texture without a source
     Effect {
         id: e2
-        property TextureInput tex: TextureInput { }
+        property Texture tex: Texture { }
         passes: Pass {
             shaders: Shader {
                 stage: Shader.Fragment

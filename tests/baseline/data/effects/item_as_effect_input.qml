@@ -63,10 +63,8 @@ Item {
         Effect {
             id: effect
 
-            property TextureInput view1Input : TextureInput {
-                texture: Texture {
-                    sourceItem : view1
-                }
+            property Texture view1Input: Texture {
+                sourceItem: view1
             }
 
             passes: Pass {

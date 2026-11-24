@@ -29,18 +29,15 @@ Rectangle {
             x: -100
             materials: [
                 CustomMaterial {
-                    TextureInput {
-                        id: texInput
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    Texture {
+                        id: sharedTexture
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
 
                     vertexShader: "custommaterial_notexcoordmesh.vert"
                     fragmentShader: "custommaterial_notexcoordmesh.frag"
                     property real selector: 0.0
-                    property TextureInput tex: texInput
+                    property Texture tex: sharedTexture
                 }
             ]
         }
@@ -54,7 +51,7 @@ Rectangle {
                     vertexShader: "custommaterial_notexcoordmesh.vert"
                     fragmentShader: "custommaterial_notexcoordmesh.frag"
                     property real selector: 1.0
-                    property TextureInput tex: texInput
+                    property Texture tex: sharedTexture
                 }
             ]
         }

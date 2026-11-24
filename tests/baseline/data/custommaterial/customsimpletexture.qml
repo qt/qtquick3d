@@ -31,7 +31,7 @@ Rectangle {
         property real time: 10
         property real amplitude: 4
 
-        // texture disabled (result should be black)
+        // no texture (result should be black)
         Model {
             source: "#Sphere"
             scale: Qt.vector3d(2, 2, 2)
@@ -42,15 +42,13 @@ Rectangle {
                     property alias amplitude: v3d.amplitude
                     vertexShader: "customsimpletexture.vert"
                     fragmentShader: "customsimpletexture.frag"
-                    property TextureInput tex1: TextureInput {
-                        enabled: false
-                    }
+                    property Texture tex1
                 }
             ]
         }
 
-        // texture enabled but no actual Texture is given (should survive with
-        // dummy texture, result is expected to be black)
+        // a Texture without a source (should survive with dummy texture,
+        // result is expected to be black)
         Model {
             source: "#Sphere"
             scale: Qt.vector3d(2, 2, 2)
@@ -60,9 +58,7 @@ Rectangle {
                     property alias amplitude: v3d.amplitude
                     vertexShader: "customsimpletexture.vert"
                     fragmentShader: "customsimpletexture.frag"
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                    }
+                    property Texture tex1: Texture { }
                 }
             ]
         }
@@ -77,11 +73,8 @@ Rectangle {
                     property alias amplitude: v3d.amplitude
                     vertexShader: "customsimpletexture.vert"
                     fragmentShader: "customsimpletexture.frag"
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    property Texture tex1: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
                 }
             ]
@@ -98,17 +91,11 @@ Rectangle {
                     property real amplitude: 0
                     vertexShader: "customsimpletexture.vert"
                     fragmentShader: "customsimpletexture2.frag"
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    property Texture tex1: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
-                    property TextureInput tex2: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/rgba.png"
-                        }
+                    property Texture tex2: Texture {
+                        source: "../shared/maps/rgba.png"
                     }
                 }
             ]
@@ -125,11 +112,8 @@ Rectangle {
                     property real amplitude: 0
                     vertexShader: "customsimpletexture.vert"
                     fragmentShader: "customsimpletexturescreen.frag"
-                    property TextureInput tex1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    property Texture tex1: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
                 }
             ]

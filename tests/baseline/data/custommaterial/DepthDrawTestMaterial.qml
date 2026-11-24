@@ -2,12 +2,10 @@ import QtQuick
 import QtQuick3D
 
 CustomMaterial {
-    property TextureInput baseColor: TextureInput {
-        texture: Texture {
-            source: "../shared/maps/texture_withAlpha.png"
-            generateMipmaps: true
-            mipFilter: Texture.Linear
-        }
+    property Texture baseColor: Texture {
+        source: "../shared/maps/texture_withAlpha.png"
+        generateMipmaps: true
+        mipFilter: Texture.Linear
     }
     sourceBlend: CustomMaterial.SrcAlpha
     destinationBlend: CustomMaterial.OneMinusSrcAlpha

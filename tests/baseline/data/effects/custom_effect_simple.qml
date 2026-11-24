@@ -15,9 +15,7 @@ GridView {
 
     Effect {
         id: e0
-        property TextureInput tex: TextureInput {
-            texture: Texture { source: "../shared/maps/rgba.png" }
-        }
+        property Texture tex: Texture { source: "../shared/maps/rgba.png" }
         passes: Pass {
             shaders: Shader {
                 stage: Shader.Fragment
@@ -84,7 +82,7 @@ GridView {
                 }
             }
         ]
-        property TextureInput pass1Result: TextureInput { texture: Texture {} }
+        property Texture pass1Result: Texture {}
     }
 
     Effect {
@@ -106,16 +104,14 @@ GridView {
                 }
             }
         ]
-        property TextureInput pass1Result: TextureInput { texture: Texture {} }
+        property Texture pass1Result: Texture {}
     }
 
     Effect {
         id: e5
-        // referencing e0's TextureInput does not work for whatever reason, so have our own
-        property TextureInput tex: TextureInput {
-            texture: Texture { source: "../shared/maps/rgba.png" }
-        }
-        property TextureInput originalInput: TextureInput { texture: Texture {} }
+        // has its own texture rather than referencing e0's
+        property Texture tex: Texture { source: "../shared/maps/rgba.png" }
+        property Texture originalInput: Texture {}
         property real uRed: 1.0
         Buffer {
             id: tempBuffer3

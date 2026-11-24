@@ -35,7 +35,7 @@ Rectangle {
 
         CustomMaterial {
             id: cubeMapMaterial
-            property TextureInput cubemap: TextureInput { texture: cubemapTexture }
+            property Texture cubemap: cubemapTexture
             fragmentShader: "cubemaptexture.frag"
         }
 
@@ -48,7 +48,7 @@ Rectangle {
 
         CustomMaterial {
             id: notReallyCubemapMaterial
-            property TextureInput notReallyCubemap: TextureInput { texture: cubemapSourceAsNonCubemapTexture }
+            property Texture notReallyCubemap: cubemapSourceAsNonCubemapTexture
             fragmentShader: "cubemap_as_2d.frag"
         }
 

@@ -32,14 +32,12 @@ Rectangle {
             source: "#Cube"
             materials: [
                 CustomMaterial {
-                    TextureInput {
-                        id: texInput
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                        }
+                    Texture {
+                        id: sharedTexture
+                        source: "../shared/maps/oulu_2.jpeg"
                     }
                     fragmentShader: "customtexturefiltertiling_repeat.frag"
-                    property TextureInput tex: texInput
+                    property Texture tex: sharedTexture
                 }
             ]
         }
@@ -52,12 +50,10 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling_repeat.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            tilingModeHorizontal: Texture.ClampToEdge
-                            tilingModeVertical: Texture.ClampToEdge
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        tilingModeHorizontal: Texture.ClampToEdge
+                        tilingModeVertical: Texture.ClampToEdge
                     }
                 }
             ]
@@ -71,12 +67,10 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            tilingModeHorizontal: Texture.ClampToEdge
-                            tilingModeVertical: Texture.ClampToEdge
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        tilingModeHorizontal: Texture.ClampToEdge
+                        tilingModeVertical: Texture.ClampToEdge
                     }
                 }
             ]
@@ -91,12 +85,10 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.Nearest
-                            magFilter: Texture.Nearest
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.Nearest
+                        magFilter: Texture.Nearest
                     }
                 }
             ]
@@ -110,12 +102,10 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.Linear
-                            magFilter: Texture.Linear
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.Linear
+                        magFilter: Texture.Linear
                     }
                 }
             ]
@@ -129,12 +119,10 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.None // effectively linear
-                            magFilter: Texture.None
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.None // effectively linear
+                        magFilter: Texture.None
                     }
                 }
             ]
@@ -149,14 +137,12 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.Linear
-                            magFilter: Texture.Linear
-                            mipFilter: Texture.Linear
-                            generateMipmaps: true
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.Linear
+                        magFilter: Texture.Linear
+                        mipFilter: Texture.Linear
+                        generateMipmaps: true
                     }
                 }
             ]
@@ -171,13 +157,11 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.Nearest
-                            magFilter: Texture.Nearest
-                            mipFilter: Texture.Linear
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.Nearest
+                        magFilter: Texture.Nearest
+                        mipFilter: Texture.Linear
                     }
                 }
             ]
@@ -192,14 +176,12 @@ Rectangle {
             materials: [
                 CustomMaterial {
                     fragmentShader: "customtexturefiltertiling_mip.frag"
-                    property TextureInput tex: TextureInput {
-                        texture: Texture {
-                            source: "../shared/maps/oulu_2.jpeg"
-                            minFilter: Texture.Nearest
-                            magFilter: Texture.Nearest
-                            mipFilter: Texture.Nearest
-                            generateMipmaps: true
-                        }
+                    property Texture tex: Texture {
+                        source: "../shared/maps/oulu_2.jpeg"
+                        minFilter: Texture.Nearest
+                        magFilter: Texture.Nearest
+                        mipFilter: Texture.Nearest
+                        generateMipmaps: true
                     }
                 }
             ]

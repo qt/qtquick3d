@@ -63,12 +63,10 @@ Rectangle {
                 shadingMode: CustomMaterial.Unshaded
                 vertexShader: "lightmapgen_use_layer.vert"
                 fragmentShader: "lightmapgen_use.frag"
-                property TextureInput tex: TextureInput {
-                    texture: Texture {
-                        sourceItem: lightmapSource
-                        minFilter: Texture.Nearest
-                        magFilter: Texture.Nearest
-                    }
+                property Texture tex: Texture {
+                    sourceItem: lightmapSource
+                    minFilter: Texture.Nearest
+                    magFilter: Texture.Nearest
                 }
             }
         }

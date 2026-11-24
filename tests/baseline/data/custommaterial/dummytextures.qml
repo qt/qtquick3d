@@ -23,16 +23,13 @@ Rectangle {
             source: "#Cone"
             materials: [
                 CustomMaterial {
-                    TextureInput {
-                        id: texInput
-                        enabled: true
-                        texture: Texture {
-                            // no source (force dummy texture path
-                        }
+                    Texture {
+                        id: sharedTexture
+                        // no source (force dummy texture path
                     }
 
                     fragmentShader: "depthdraw.frag"
-                    property TextureInput baseColor: texInput
+                    property Texture baseColor: sharedTexture
                 }
             ]
         }
@@ -43,16 +40,13 @@ Rectangle {
             source: "#Cone"
             materials: [
                 CustomMaterial {
-                    TextureInput {
-                        id: texInput2
-                        enabled: true
-                        texture: Texture {
-                            // no source (force dummy texture path
-                        }
+                    Texture {
+                        id: sharedTexture2
+                        // no source (force dummy texture path
                     }
 
                     fragmentShader: "depthdraw.frag"
-                    property TextureInput baseColor: texInput2
+                    property Texture baseColor: sharedTexture2
                     depthDrawMode: Material.OpaquePrePassDepthDraw
                 }
             ]
