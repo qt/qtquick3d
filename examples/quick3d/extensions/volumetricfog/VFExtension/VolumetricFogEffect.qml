@@ -15,19 +15,14 @@ Effect {
     property real jitterIntensity: 0.019
 
     property Texture froxelTexture
-    property TextureInput froxelGrid: TextureInput {
-        texture: froxelTexture
-    }
 
-    property TextureInput blueNoise: TextureInput {
-        texture: Texture {
-            minFilter: Texture.Linear
-            magFilter: Texture.Linear
-            tilingModeHorizontal: Texture.Repeat
-            tilingModeVertical: Texture.Repeat
-            generateMipmaps: false
-            source: Qt.resolvedUrl("qrc:/res/textures/blue_noise.png")
-        }
+    property Texture blueNoise: Texture {
+        minFilter: Texture.Linear
+        magFilter: Texture.Linear
+        tilingModeHorizontal: Texture.Repeat
+        tilingModeVertical: Texture.Repeat
+        generateMipmaps: false
+        source: Qt.resolvedUrl("qrc:/res/textures/blue_noise.png")
     }
 
     passes: Pass {

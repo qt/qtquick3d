@@ -164,33 +164,28 @@ ApplicationWindow {
                 fragmentShader: "alpha_blending.frag"
 
                 //! [volume-texture]
-                property TextureInput volume: TextureInput {
-                    texture: Texture {
-                        textureData: VolumeTextureData {
-                            id: volumeTextureData
-                            source: "file:///default_colormap"
-                            dataType: dataTypeComboBox.currentText ? dataTypeComboBox.currentText : "uint8"
-                            width: parseInt(dataWidth.text)
-                            height: parseInt(dataHeight.text)
-                            depth: parseInt(dataDepth.text)
-                        }
-                        minFilter: Texture.Nearest
-                        mipFilter: Texture.None
-                        magFilter: Texture.Nearest
-                        tilingModeHorizontal: Texture.ClampToEdge
-                        tilingModeVertical: Texture.ClampToEdge
-                        //tilingModeDepth: Texture.ClampToEdge // Qt 6.7
+                property Texture volume: Texture {
+                    textureData: VolumeTextureData {
+                        id: volumeTextureData
+                        source: "file:///default_colormap"
+                        dataType: dataTypeComboBox.currentText ? dataTypeComboBox.currentText : "uint8"
+                        width: parseInt(dataWidth.text)
+                        height: parseInt(dataHeight.text)
+                        depth: parseInt(dataDepth.text)
                     }
+                    minFilter: Texture.Nearest
+                    mipFilter: Texture.None
+                    magFilter: Texture.Nearest
+                    tilingModeHorizontal: Texture.ClampToEdge
+                    tilingModeVertical: Texture.ClampToEdge
+                    //tilingModeDepth: Texture.ClampToEdge // Qt 6.7
                 }
                 //! [volume-texture]
 
-                property TextureInput colormap: TextureInput {
-                    enabled: true
-                    texture: Texture {
-                        id: colormapTexture
-                        tilingModeHorizontal: Texture.ClampToEdge
-                        source: window.getColormapSource(colormapCombo.currentIndex)
-                    }
+                property Texture colormap: Texture {
+                    id: colormapTexture
+                    tilingModeHorizontal: Texture.ClampToEdge
+                    source: window.getColormapSource(colormapCombo.currentIndex)
                 }
                 property real stepLength: Math.max(0.0001, parseFloat(
                                                        stepLengthText.text,

@@ -22,10 +22,7 @@ CustomMaterial {
         id: texFromItem
         sourceItem: root.texSrc
     }
-    property TextureInput tex: TextureInput {
-        enabled: root.texturing
-        texture: root.textureFromItem ? texFromItem : texFromFile
-    }
+    property Texture tex: root.textureFromItem ? texFromItem : texFromFile
 
     shadingMode: CustomMaterial.Unshaded
     sourceBlend: root.alpha < 1.0 ? CustomMaterial.SrcAlpha : CustomMaterial.NoBlend

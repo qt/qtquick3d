@@ -81,23 +81,14 @@ ApplicationWindow {
             materials: [
                 CustomMaterial {
                     id: lightingPassMaterial
-                    property TextureInput gbuffer0: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            textureProvider: gbuffer0Provider
-                        }
+                    property Texture gbuffer0: Texture {
+                        textureProvider: gbuffer0Provider
                     }
-                    property TextureInput gbuffer1: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            textureProvider: gbuffer1Provider
-                        }
+                    property Texture gbuffer1: Texture {
+                        textureProvider: gbuffer1Provider
                     }
-                    property TextureInput gbuffer2: TextureInput {
-                        enabled: true
-                        texture: Texture {
-                            textureProvider: gbuffer2Provider
-                        }
+                    property Texture gbuffer2: Texture {
+                        textureProvider: gbuffer2Provider
                     }
                     shadingMode: CustomMaterial.Unshaded
                     fragmentShader: "lighting.frag"

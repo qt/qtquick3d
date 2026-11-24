@@ -28,7 +28,7 @@
 
     The shader snippets in the \c{.vert} and \c{.frag} files are written using the
     built-in keywords as described in the \l Effect documentation. Custom properties with
-    basic types, as well as properties with the \l TextureInput type are automatically
+    basic types, as well as properties with the \l Texture type are automatically
     exposed to the shaders as uniforms and samplers.
 
 

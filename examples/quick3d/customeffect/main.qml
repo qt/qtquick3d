@@ -21,9 +21,9 @@ Window {
         //! [eff1]
         Effect {
             id: eff1
-            property TextureInput tex: TextureInput {
+            property Texture tex: Texture {
                 id: qtLogo
-                texture: Texture { source: "qt_logo_rect.png" }
+                source: "qt_logo_rect.png"
             }
             passes: Pass {
                 shaders: Shader {
@@ -65,7 +65,7 @@ Window {
         Effect {
             id: eff3
 
-            property TextureInput tex: qtLogo
+            property Texture tex: qtLogo
             property real uRed: 1.0
             property real uGreen: 0.0
             SequentialAnimation {

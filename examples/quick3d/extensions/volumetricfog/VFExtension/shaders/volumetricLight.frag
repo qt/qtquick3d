@@ -51,7 +51,7 @@ void MAIN()
         float depthUV = float(i) * depthUVStep;
 
         vec3 froxelUV = vec3(jitteredTexcoord, depthUV);
-        vec4 froxelSample = texture(froxelGrid, froxelUV);
+        vec4 froxelSample = texture(froxelTexture, froxelUV);
 
         float extinction = exp(-froxelSample.a * stepSize);
         volumetricLight += froxelSample.rgb * transmittance * (1.0 - extinction);
