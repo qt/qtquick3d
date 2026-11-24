@@ -101,6 +101,7 @@ private slots:
     void testImageShapes_data();
     void testImageShapes();
     void testProceduralTexture();
+    void testNullSamplerProperties();
     void testRenderPassDisplay();
     void testEffectWrite();
     void testCustomMaterialWrite();
@@ -357,6 +358,23 @@ void tst_ComputePasses::testImageShapes()
     const QImage result = grab(view.data());
     QVERIFY(!result.isNull());
     QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
+}
+
+void tst_ComputePasses::testNullSamplerProperties()
+{
+    // A ComputePass samples a null CubeMapTexture and a null Texture
+    // property. Each must be bound to a white dummy texture of the type its
+    // sampler is declared with, so the written image is white. A 2D texture
+    // bound to the samplerCube is reported by the Metal and Vulkan validation
+    // layers.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("null_sampler.qml"), QSize(400, 400)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    const QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+
+    QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::white, FUZZ));
 }
 
 void tst_ComputePasses::testProceduralTexture()

@@ -622,7 +622,11 @@ void prepareComputePass(QSSGRenderer &renderer, QSSGLayerRenderData &data, QSSGR
                     }
                 }
                 if (dummyRequired) {
-                    QRhiTexture *texture = rhiCtx->dummyTexture({}, rub, QSize(4, 4), Qt::white);
+                    // Match the type the sampler is declared with, a null CubeMapTexture
+                    // property for example declares a samplerCube.
+                    const auto samplerType = QSSGRhiHelpers::samplerType(*userData.m_computePipeline, prop.name);
+                    QRhiTexture *texture = QSSGRhiHelpers::dummyTextureForSampler(rhiCtx.get(), samplerType, rub, 2,
+                                                                                 QSize(4, 4), Qt::white);
                     QRhiSampler *sampler = rhiCtx->sampler({ QRhiSampler::Nearest,
                             QRhiSampler::Nearest,
                             QRhiSampler::None,

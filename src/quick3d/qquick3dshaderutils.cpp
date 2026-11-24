@@ -13,6 +13,7 @@
 #include "qquick3dcustommaterial_p.h"
 #include "qquick3deffect_p.h"
 #include "qquick3dcomputepass_p.h"
+#include "qquick3dcubemaptexture_p.h"
 #include "qquick3dtextureproviderextension.h"
 #include <ssg/qssgrenderextensions.h>
 #include <ssg/qquick3dextensionhelpers.h>
@@ -2285,6 +2286,9 @@ std::optional<QQuick3DPropertyChangedTracker::UniformProperty> QQuick3DPropertyC
         // Also covers properties declared with a subclass, such as CubeMapTexture.
         QQuick3DTexture *texture = QSSGShaderUtils::textureFromValue(propValue);
         result = addTextureToUniforms(name, texture);
+        // A null texture has no sampler type of its own, but the declared type may have one.
+        if (!texture && propType.metaObject()->inherits(&QQuick3DCubeMapTexture::staticMetaObject))
+            result->typeName = QSSGBaseTypeHelpers::toString(QSSGRenderSamplerType::SamplerCube);
         if (addWatchers)
             addPropertyWatcher(property, DirtyPropertyHint::Reference, texture);
     } else if (propType.id() == qMetaTypeId<QQuick3DShaderUtilsTextureInput *>()) {

@@ -9,6 +9,7 @@
 #include <QtQuick3D/private/qquick3dscenemanager_p.h>
 #include <QtQuick3D/private/qquick3dshaderutils_p.h>
 #include <QtQuick3D/private/qquick3dtexture_p.h>
+#include <QtQuick3D/private/qquick3dcubemaptexture_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
 
 #ifdef QT_STATIC
@@ -98,6 +99,7 @@ private slots:
     void testTrackedReferenceReassigned();
     void sharedReferenceReassigned();
     void subclassTypedTextureProperty();
+    void nullSubclassTypedTextureProperty();
     void nullTextureInputIsExposedAndWatched();
     void droppedEntryIsReinsertedInOrder();
     void trackedSceneReferences_data();
@@ -407,6 +409,41 @@ TrackedOwner {
     QByteArrayList metadata;
     QSSGShaderUtils::resolveResourceProperties(owner.data(), resolved, metadata);
     QCOMPARE(resolved.first().value.metaType(), QMetaType::fromType<QSSGRenderImage *>());
+}
+
+void tst_QQuick3DShaderUtils::nullSubclassTypedTextureProperty()
+{
+    // A null texture has no type of its own, so a property declared as
+    // CubeMapTexture declares a samplerCube, while a Texture one declares a sampler2D.
+    QQmlEngine engine;
+    QQuick3DSceneManager sceneManager;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+import QtQuick3D
+import TrackerTest
+TrackedOwner {
+    property CubeMapTexture cube
+    property Texture plain
+})", QUrl());
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<TrackedOwner> owner(qobject_cast<TrackedOwner *>(component.create()));
+    QVERIFY(owner);
+    QQuick3DObjectPrivate::get(owner.data())->refSceneManager(sceneManager);
+
+    QHash<QByteArray, QByteArray> samplers;
+    for (const auto &property : owner->extractProperties())
+        samplers.insert(property.name, property.typeName);
+    QCOMPARE(samplers.value("cube"), QByteArray("samplerCube"));
+    QCOMPARE(samplers.value("plain"), QByteArray("sampler2D"));
+
+    // Assigning and removing a cube map keeps the declaration.
+    QQuick3DCubeMapTexture texture;
+    QVERIFY(owner->setProperty("cube", QVariant::fromValue(&texture)));
+    QVERIFY(owner->setProperty("cube", QVariant::fromValue<QQuick3DCubeMapTexture *>(nullptr)));
+    for (const auto &property : owner->extractProperties()) {
+        if (property.name == QByteArrayView("cube"))
+            QCOMPARE(property.typeName, QByteArray("samplerCube"));
+    }
 }
 
 void tst_QQuick3DShaderUtils::trackedSceneReferences_data()
