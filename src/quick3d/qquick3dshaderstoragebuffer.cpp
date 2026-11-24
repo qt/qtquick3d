@@ -71,6 +71,13 @@ QT_BEGIN_NAMESPACE
     follow this form is left in the shader source unprocessed, which
     typically shows up as a shader compilation error.
 
+    A buffer without \l bufferData or \l bufferProvider is filled with zeros
+    whenever its storage is allocated, unless
+    \l zeroInitialized is set to \c false. Call \l requestClear() to reset the
+    content at a later point without a dedicated compute pass, for example
+    when restarting a simulation. Resets that have to be done every frame are
+    better done in a ComputePass.
+
     \sa ShaderStorageBufferData, ComputePass, ShaderImage
 */
 
@@ -94,6 +101,8 @@ QQuick3DShaderStorageBuffer::~QQuick3DShaderStorageBuffer()
     buffers whose content is produced entirely on the GPU, without a
     \l bufferData. Setting \c size is ignored if \l bufferData or \l bufferProvider
     is also set.
+
+    \sa zeroInitialized
 */
 quint32 QQuick3DShaderStorageBuffer::size() const
 {
@@ -125,6 +134,91 @@ QQuick3DRenderExtension *QQuick3DShaderStorageBuffer::bufferProvider() const
 QQuick3DShaderStorageBufferData *QQuick3DShaderStorageBuffer::bufferData() const
 {
     return m_data;
+}
+
+/*!
+    \qmlproperty bool ShaderStorageBuffer::zeroInitialized
+    This property determines whether the buffer is filled with zeros whenever
+    its storage is allocated. The default value is \c true.
+
+    The storage is allocated when the buffer is first used, and again when a
+    change of \l size requires a new allocation. The previous content is not
+    preserved across a new allocation. Changing this property only affects
+    later allocations.
+
+    Set it to \c false when the shaders that use the buffer write all of it
+    before reading it, to avoid the cost of the clear. The content of the
+    buffer is then undefined until it is written.
+
+    \note With OpenGL ES, the clear is performed by a compute dispatch.
+
+    This property has no effect when \l bufferData or \l bufferProvider is set.
+
+    \sa requestClear()
+*/
+bool QQuick3DShaderStorageBuffer::zeroInitialized() const
+{
+    return m_zeroInitialized;
+}
+
+void QQuick3DShaderStorageBuffer::setZeroInitialized(bool zeroInitialized)
+{
+    if (m_zeroInitialized == zeroInitialized)
+        return;
+    m_zeroInitialized = zeroInitialized;
+    m_dirtyFlags.setFlag(DirtyFlag::ZeroInitializedDirty);
+    emit zeroInitializedChanged();
+    update();
+}
+
+/*!
+    \qmlmethod void ShaderStorageBuffer::requestClear(int value)
+
+    Requests that every byte of the buffer is set to \a value, which must be
+    in the range 0 to 255, and requests a new frame. The default \a value
+    is 0. The clear is performed before the buffer is next used by a shader.
+    Several calls before that result in a single clear, with the last
+    \a value. A \l RenderExtension that gets the buffer with
+    QSSGFrameData::getRhiResource() in QSSGRenderExtension::prepareData()
+    triggers the clear; later in the frame it does not, and sees the previous
+    content until a shader has used the buffer.
+
+    This makes occasional resets, such as restarting a simulation, possible
+    without a dedicated compute pass. Resets that have to be done every
+    frame, for example of counters or accumulators, are better done in a
+    ComputePass that runs before the passes that use the buffer. The pass is
+    then ordered against the other passes, and does not depend on when the
+    QML code calling this method runs relative to the rendered frames.
+
+    \note With OpenGL ES, the clear is performed by a compute dispatch.
+
+    Since \a value is a byte, 0 clears integers and floats to zero, and 255
+    sets signed integers to -1, unsigned integers to their maximum value, and
+    floats to NaN.
+
+    The clear also applies when \l bufferData is set, and replaces its
+    content. The buffer then stays cleared until \l bufferData provides new
+    content. If that happens before the clear is performed, the new content
+    replaces the clear.
+
+    This method has no effect when \l bufferProvider is set. The provider owns
+    the buffer, and clearing it is the provider's responsibility.
+
+    \sa zeroInitialized
+*/
+void QQuick3DShaderStorageBuffer::requestClear(int value)
+{
+    if (m_provider) {
+        qWarning() << "ShaderStorageBuffer::requestClear(): not supported when bufferProvider is set";
+        return;
+    }
+    if (value < 0 || value > 255) {
+        qWarning() << "ShaderStorageBuffer::requestClear(): value" << value << "is not in the range 0 to 255";
+        return;
+    }
+    m_clearRequested = true;
+    m_clearValue = quint8(value);
+    update();
 }
 
 void QQuick3DShaderStorageBuffer::setBufferProvider(QQuick3DRenderExtension *provider)
@@ -218,6 +312,17 @@ QSSGRenderGraphObject *QQuick3DShaderStorageBuffer::updateSpatialNode(QSSGRender
 
         bufferNode->m_size = m_size;
         bufferNode->m_flags.setFlag(QSSGRenderBuffer::Flag::Dirty);
+    }
+
+    if (m_dirtyFlags.testFlag(DirtyFlag::ZeroInitializedDirty)) {
+        m_dirtyFlags.setFlag(DirtyFlag::ZeroInitializedDirty, false);
+        bufferNode->m_zeroInitialized = m_zeroInitialized;
+    }
+
+    if (m_clearRequested) {
+        m_clearRequested = false;
+        bufferNode->m_clearValue = m_clearValue;
+        bufferNode->m_flags.setFlag(QSSGRenderBuffer::Flag::ClearRequested);
     }
 
     if (m_dirtyFlags.testFlag(DirtyFlag::ExtensionDirty)) {

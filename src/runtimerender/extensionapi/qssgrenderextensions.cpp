@@ -297,8 +297,13 @@ QSSGRhiResourceHandle QSSGFrameData::getRhiResource(QSSGResourceId userPassId, A
     one uses it. When called from \l QSSGRenderExtension::prepareData(), the
     resource is created, or recreated if the scene resource changed, before the
     handle is returned, so the handle refers to the resource used for the rest
-    of the frame. When called later in the frame, the function only looks up
-    the resource and returns an invalid handle if no pass has used it yet.
+    of the frame. For a ShaderStorageBuffer, new content from
+    \l {QtQuick3D::ShaderStorageBuffer::bufferData}{bufferData} and a
+    \l {QtQuick3D::ShaderStorageBuffer::requestClear()}{requestClear()} are
+    applied then as well. When called later in the frame, the function only
+    looks up the resource and returns an invalid handle if no pass has used it
+    yet. Pending changes are not applied then, and until a pass uses the
+    resource, it can still have its previous size and content.
 
     If the ShaderStorageBuffer has a
     \l {QtQuick3D::ShaderStorageBuffer::bufferProvider}{buffer provider} that

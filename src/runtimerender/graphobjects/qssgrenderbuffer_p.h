@@ -29,7 +29,8 @@ public:
     enum class Flag
     {
         Dirty = 1 << 0,
-        DataDirty = 1 << 1
+        DataDirty = 1 << 1,
+        ClearRequested = 1 << 2
     };
     Q_DECLARE_FLAGS(Flags, Flag)
 
@@ -42,6 +43,8 @@ public:
     Flags m_flags;
     quint32 m_size = 0;
     QByteArray m_data;
+    bool m_zeroInitialized = true;
+    quint8 m_clearValue = 0;
 
     QSSGRenderBuffer(QSSGRenderGraphObject::Type type = QSSGRenderGraphObject::Type::ShaderStorageBuffer);
     ~QSSGRenderBuffer();

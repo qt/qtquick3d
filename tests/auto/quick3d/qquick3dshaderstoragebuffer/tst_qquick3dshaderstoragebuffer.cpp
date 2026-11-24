@@ -3,12 +3,14 @@
 
 #include <QTest>
 #include <QSignalSpy>
+#include <QRegularExpression>
 #include <QtQml/QQmlEngine>
 #include <QtQml/QQmlComponent>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QQuick3DRenderExtension>
 #include <QtQuick3D/private/qquick3dshaderstoragebuffer_p.h>
 #include <QtQuick3D/private/qquick3dshaderutils_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 
 #ifdef QT_STATIC
 // Static builds need the QML plugins explicitly imported, since the test loads
@@ -25,6 +27,12 @@ public:
     void setBytes(const QByteArray &bytes) { setBufferData(bytes); }
 };
 
+class TestShaderStorageBuffer : public QQuick3DShaderStorageBuffer
+{
+public:
+    using QQuick3DShaderStorageBuffer::updateSpatialNode;
+};
+
 class tst_QQuick3DShaderStorageBuffer : public QObject
 {
     Q_OBJECT
@@ -34,6 +42,9 @@ private slots:
     void testSizeProperty();
     void testBufferProviderProperty();
     void testBufferDataProperty();
+    void testZeroInitializedProperty();
+    void testZeroInitializedNode();
+    void testRequestClear();
 };
 
 void tst_QQuick3DShaderStorageBuffer::testCreation()
@@ -136,6 +147,98 @@ void tst_QQuick3DShaderStorageBuffer::testBufferDataProperty()
     QCOMPARE(dataSpy.size(), 2);
     QCOMPARE(buffer->size(), quint32(0));
     QCOMPARE(sizeSpy.size(), 3);
+}
+
+void tst_QQuick3DShaderStorageBuffer::testZeroInitializedProperty()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData("import QtQuick3D; ShaderStorageBuffer { }", QUrl());
+    QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+    QScopedPointer<QObject> object(component.create());
+    auto *buffer = qobject_cast<QQuick3DShaderStorageBuffer *>(object.data());
+    QVERIFY(buffer != nullptr);
+    QVERIFY(buffer->zeroInitialized());
+
+    QSignalSpy spy(buffer, &QQuick3DShaderStorageBuffer::zeroInitializedChanged);
+    buffer->setZeroInitialized(false);
+    QVERIFY(!buffer->zeroInitialized());
+    QCOMPARE(spy.size(), 1);
+
+    buffer->setZeroInitialized(false);
+    QCOMPARE(spy.size(), 1);
+
+    buffer->setZeroInitialized(true);
+    QCOMPARE(spy.size(), 2);
+}
+
+void tst_QQuick3DShaderStorageBuffer::testZeroInitializedNode()
+{
+    constexpr auto ClearRequested = QSSGRenderBuffer::Flag::ClearRequested;
+
+    TestShaderStorageBuffer buffer;
+    buffer.setSize(256);
+    std::unique_ptr<QSSGRenderBuffer> node(static_cast<QSSGRenderBuffer *>(buffer.updateSpatialNode(nullptr)));
+    QVERIFY(node->m_zeroInitialized);
+
+    // Zero initialization happens when the storage is allocated, not through a clear request.
+    QVERIFY(!node->m_flags.testFlag(ClearRequested));
+    buffer.setSize(512);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(node->m_zeroInitialized);
+    QVERIFY(!node->m_flags.testFlag(ClearRequested));
+
+    buffer.setZeroInitialized(false);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(!node->m_zeroInitialized);
+
+    buffer.setZeroInitialized(true);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(node->m_zeroInitialized);
+}
+
+void tst_QQuick3DShaderStorageBuffer::testRequestClear()
+{
+    constexpr auto ClearRequested = QSSGRenderBuffer::Flag::ClearRequested;
+
+    TestShaderStorageBuffer buffer;
+    buffer.setZeroInitialized(false);
+    buffer.setSize(256);
+    std::unique_ptr<QSSGRenderBuffer> node(static_cast<QSSGRenderBuffer *>(buffer.updateSpatialNode(nullptr)));
+    QVERIFY(!node->m_flags.testFlag(ClearRequested));
+
+    buffer.requestClear(0xff);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(node->m_flags.testFlag(ClearRequested));
+    QCOMPARE(node->m_clearValue, quint8(0xff));
+
+    // The request is passed on once.
+    node->m_flags.setFlag(ClearRequested, false);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(!node->m_flags.testFlag(ClearRequested));
+
+    // An explicit clear survives a resize.
+    buffer.setZeroInitialized(true);
+    buffer.requestClear(7);
+    buffer.setSize(512);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(node->m_flags.testFlag(ClearRequested));
+    QCOMPARE(node->m_clearValue, quint8(7));
+
+    node->m_flags.setFlag(ClearRequested, false);
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("not in the range 0 to 255"));
+    buffer.requestClear(256);
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("not in the range 0 to 255"));
+    buffer.requestClear(-1);
+    buffer.updateSpatialNode(node.get());
+    QVERIFY(!node->m_flags.testFlag(ClearRequested));
+
+    // The provider owns the buffer, so requestClear() is rejected.
+    QQuick3DRenderExtension extension;
+    buffer.setBufferProvider(&extension);
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("not supported when bufferProvider is set"));
+    buffer.requestClear(0);
+    buffer.setBufferProvider(nullptr);
 }
 
 QTEST_MAIN(tst_QQuick3DShaderStorageBuffer)

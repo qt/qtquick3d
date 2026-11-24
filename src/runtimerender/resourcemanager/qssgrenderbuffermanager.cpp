@@ -453,6 +453,9 @@ QSSGRenderImageTexture QSSGBufferManager::loadSkinmap(QSSGRenderTextureData *ski
 
 QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
 {
+    const bool clearRequested = buffer.m_flags.testFlag(QSSGRenderBuffer::Flag::ClearRequested);
+    buffer.m_flags.setFlag(QSSGRenderBuffer::Flag::ClearRequested, false);
+
     const auto ext = renderExtensionBuffer.constFind(buffer.m_extensionsSource);
     if (ext != renderExtensionBuffer.cend())
         return *ext;
@@ -463,8 +466,9 @@ QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
     const quint32 bufferDataSize = quint32(buffer.m_data.size());
     // Sized exactly, as length() of a runtime-sized array is derived from the
     // buffer size. Only an empty buffer gets a minimal one, since a buffer
-    // cannot have a zero size.
-    const quint32 requiredSize = qMax(qMax(buffer.m_size, bufferDataSize), 4u);
+    // cannot have a zero size. Rounded up to a multiple of 4, so that the whole
+    // buffer can be cleared.
+    const quint32 requiredSize = (qMax(qMax(buffer.m_size, bufferDataSize), 4u) + 3u) & ~3u;
     // Recreate on shrinking too: the binding covers the whole buffer, so a
     // runtime-sized array's length() would otherwise still count the old size.
     if (rhiBuf && dirty && rhiBuf->size() != requiredSize) {
@@ -486,10 +490,15 @@ QRhiBuffer *QSSGBufferManager::loadBuffer(QSSGRenderBuffer &buffer)
         renderBuffers.insert(&buffer, rhiBuf);
     }
 
+    // An upload replaces a pending clear; clears are not ordered against uploads in the same
+    // batch unless StaticBuffersOnGpuTimeline is supported.
     if ((create || dirty) && bufferDataSize > 0) {
         if (buffer.m_size != bufferDataSize)
             qWarning() << "Buffer size mismatch with QQuick3DShaderStorageBufferData size.";
         bufferUpdateBatch()->uploadStaticBuffer(rhiBuf, 0, buffer.m_data);
+    } else if (clearRequested || (create && buffer.m_zeroInitialized)) {
+        bufferUpdateBatch()->clearStorageBuffer(rhiBuf, 0, rhiBuf->size(),
+                                                clearRequested ? buffer.m_clearValue : 0);
     }
 
     buffer.m_flags.setFlag(QSSGRenderBuffer::Flag::DataDirty, false);

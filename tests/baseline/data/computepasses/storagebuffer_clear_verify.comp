@@ -1,0 +1,49 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Paints one column of the output image per buffer in storagebuffer_clear.qml,
+// green if the first four values of the buffer are as expected and red
+// otherwise.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+STORAGE_BUFFER(untouchedBuffer, "readonly") {
+    uint untouchedValues[];
+}
+
+STORAGE_BUFFER(clearBuffer, "readonly") {
+    uint clearValues[];
+}
+
+STORAGE_BUFFER(clearValueBuffer, "readonly") {
+    uint clearValueValues[];
+}
+
+STORAGE_BUFFER(resizedBuffer, "readonly") {
+    uint resizedValues[];
+}
+
+SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+
+void main() {
+    ivec2 size = imageSize(targetImage);
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= size.x || coord.y >= size.y)
+        return;
+
+    int column = clamp(coord.x * 4 / size.x, 0, 3);
+
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+        if (column == 0)
+            ok = ok && untouchedValues[i] == 0u;
+        else if (column == 1)
+            ok = ok && clearValues[i] == 0u;
+        else if (column == 2)
+            ok = ok && clearValueValues[i] == 0xffffffffu;
+        else
+            ok = ok && resizedValues[i] == 0u;
+    }
+
+    imageStore(targetImage, coord, ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0));
+}

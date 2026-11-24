@@ -1,0 +1,29 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Fills the buffers that storagebuffer_clear.qml later clears with a value
+// that is neither of the expected results.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+STORAGE_BUFFER(clearBuffer, "writeonly") {
+    uint clearValues[];
+}
+
+STORAGE_BUFFER(clearValueBuffer, "writeonly") {
+    uint clearValueValues[];
+}
+
+STORAGE_BUFFER(resizedBuffer, "writeonly") {
+    uint resizedValues[];
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx < 4u) {
+        clearValues[idx] = 7u;
+        clearValueValues[idx] = 7u;
+    }
+    // resizedBuffer is 256 bytes when this runs.
+    resizedValues[idx] = 7u;
+}
