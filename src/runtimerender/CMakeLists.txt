@@ -109,7 +109,7 @@ qt_internal_add_module(Quick3DRuntimeRender
         "(^|/)qssg.*[^_][^p]\\.h$"
 )
 
-if (MACOS)
+if (MACOS OR OHOS)
     target_compile_definitions(Quick3DRuntimeRender PRIVATE QSSG_OIT_USE_BUFFERS)
 endif()
 
