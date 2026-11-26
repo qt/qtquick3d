@@ -72,3 +72,12 @@ android
 android
 [instanceIndexDepthPass]
 android
+# The automatic per-instance LOD draws each level from a part of an instance
+# buffer, as the culled draws above do. autoLodDepthAndNormalPasses and
+# autoLodInstanceIndex check the pictures of such draws. autoLodInstanceIndex
+# also expects every instance to show, which the 320x616 window of the emulator
+# is too narrow for.
+[autoLodDepthAndNormalPasses]
+android
+[autoLodInstanceIndex]
+android

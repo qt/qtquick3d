@@ -354,6 +354,15 @@
     close. If fadeDistance is set, the manager cross-fades between models by
     changing their opacity. Fading only works with model nodes.
 
+    When a child is a Model that uses \l {Model::instancing}{instancing}, the manager sets
+    its \l {Model::instancingLodMin}{instancingLodMin} and
+    \l {Model::instancingLodMax}{instancingLodMax} instead of its visibility, so each
+    instance is drawn by the child that matches its own distance, and such children are not
+    faded. When the geometry of such a child has levels of detail, the level of each
+    instance in its range is also selected automatically, unless the child sets
+    \l {Model::instancingLodFactor}{instancingLodFactor}, for example to \c 0.0 for the
+    original geometry. See \l {instanced-lod}{Instanced models}.
+
     \badcode
         View3D {
             LodManager {

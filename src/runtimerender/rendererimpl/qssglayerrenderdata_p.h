@@ -613,6 +613,12 @@ public:
                                   float maxThreshold,
                                   const QSSGLayerRenderData &layerData);
 
+    // Distributes the instances into the levels of the automatic per-instance LOD, for the
+    // camera of layerData. Call after prepareInstancing().
+    static void prepareAutoLodInstancing(QSSGRhiContext *rhiCtx,
+                                         QSSGSubsetRenderable *renderable,
+                                         const QSSGLayerRenderData &layerData);
+
     [[nodiscard]] QSSGRhiRenderableTexture *getRenderResult(QSSGRenderResult::Key id) { return &renderResults[size_t(id)]; }
     [[nodiscard]] const QSSGRhiRenderableTexture *getRenderResult(QSSGRenderResult::Key id) const { return &renderResults[size_t(id)]; }
 

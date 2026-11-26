@@ -29,8 +29,11 @@
 #include <QtQuick3DRuntimeRender/private/qssgrenderlight_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderreflectionprobe_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderclippingfrustum_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrhicontext_p.h>
 
 #include <QtQuick3DUtils/private/qssginvasivelinkedlist_p.h>
+
+#include <array>
 
 QT_BEGIN_NAMESPACE
 
@@ -346,6 +349,17 @@ public:
     const QSSGRenderSubset &subset;
     QRhiBuffer *instanceBuffer = nullptr;
     QRhiBuffer *instanceIndexBuffer = nullptr;
+    // Automatic per-instance LOD distribution; set in prepareForRender, used in rhiRenderRenderable
+    static constexpr int MaxAutoLodLevels = QSSGRhiInstanceBufferData::MaxAutoLodLevels;
+    bool usesAutoLod = false;
+    int autoLodLevelCount = 0;
+    float autoLodThresholdFactor = 0.0f; // times lods[i].distance gives the world space switch distance
+    // The instances of all the levels, level after level, see QSSGRhiInstanceBufferData::SubsetLodData.
+    QRhiBuffer *autoLodBuffer = nullptr;
+    // The rows in the table of the instances in autoLodBuffer, when a shader reads
+    // INSTANCE_INDEX, see QSSGLayerRenderData::prepareAutoLodInstancing().
+    QRhiBuffer *autoLodInstanceIndexBuffer = nullptr;
+    std::array<int, MaxAutoLodLevels> autoLodInstanceCounts {};
     float opacity;
     const QSSGRenderGraphObject &material;
     QSSGRenderableImage *firstImage;

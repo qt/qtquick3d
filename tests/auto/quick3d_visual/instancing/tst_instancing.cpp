@@ -9,8 +9,11 @@
 #include <QtQuick3D/private/qquick3dobject_p.h>
 #include <QtQuick3D/private/qquick3dscenemanager_p.h>
 #include <ssg/qssgrendercontextcore.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderinstancetable_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrendermodel_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrhicontext_p.h>
+
+#include <numeric>
 
 #include "../shared/util.h"
 
@@ -35,6 +38,22 @@ private slots:
     void depthSortingTurnedModel();
     void depthSortingTableSwitch();
     void depthSortingRelease();
+    void autoLod();
+    void autoLodInstanceScale();
+    void autoLodCulling();
+    void autoLodRange();
+    void autoLodTwoViews();
+    void autoLodSorted();
+    void autoLodTableSwitch();
+    void autoLodDepthToBounds_data();
+    void autoLodDepthToBounds();
+    void autoLodOrthographicRange();
+    void autoLodCameraMoved();
+    void autoLodStill_data();
+    void autoLodStill();
+    void autoLodDepthAndNormalPasses();
+    void autoLodRelease();
+    void autoLodReleaseInlineViews();
     void instanceIndex_data();
     void instanceIndex();
     void instanceIndexNotInstanced();
@@ -42,10 +61,17 @@ private slots:
     void instanceIndexChanged();
     void instanceIndexShadowPass();
     void instanceIndexDepthPass();
+    void autoLodInstanceIndex_data();
+    void autoLodInstanceIndex();
 };
 
 void tst_Instancing::initTestCase()
 {
+    // The automatic LOD tests read the data the renderer keeps between frames, so render on
+    // this thread. This applies to all the tests in this file, which do not depend on the
+    // render loop otherwise.
+    if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP"))
+        qputenv("QSG_RENDER_LOOP", "basic");
     QQuick3DDataTest::initTestCase();
     if (!initialized())
         return;
@@ -451,6 +477,575 @@ static QColor scenePixel(const QImage &image, const QQuickView &view, qreal x, q
                             qRound((view.height() / 2.0 + y - 200) * ratio));
 }
 
+// The scene in autolodinstancing.qml, and the renderer data for its instanced model.
+class AutoLodScene
+{
+public:
+    explicit AutoLodScene(QQuick3DDataTest *test, const QVariantMap &properties = {})
+    {
+        view.setResizeMode(QQuickView::SizeRootObjectToView);
+        view.resize(QSize(800, 480));
+        view.setInitialProperties(properties);
+        view.setSource(test->testFileUrl(QLatin1String("autolodinstancing.qml")));
+        if (view.status() != QQuickView::Ready)
+            return;
+        model = view.rootObject()->findChild<QQuick3DModel *>(QLatin1String("model"));
+        camera = view.rootObject()->findChild<QQuick3DNode *>(QLatin1String("camera"));
+        view.show();
+    }
+
+    bool isValid() const { return model && camera; }
+
+    QSSGRhiContextPrivate *rhiContext()
+    {
+        QQuick3DWindowAttachment *wa = QQuick3DSceneManager::getOrSetWindowAttachment(view);
+        return wa && wa->rci() ? QSSGRhiContextPrivate::get(wa->rci()->rhiContext().get()) : nullptr;
+    }
+
+    QSSGRenderModel *renderModel() const
+    {
+        return static_cast<QSSGRenderModel *>(QQuick3DObjectPrivate::get(model)->spatialNode);
+    }
+
+    // The automatic LOD data of the model, one entry per subset and layer.
+    QList<QSSGRhiInstanceBufferData::SubsetLodData> autoLodData()
+    {
+        QSSGRhiContextPrivate *rhiCtx = rhiContext();
+        if (!rhiCtx)
+            return {};
+        const auto it = rhiCtx->m_instanceBuffersPerModel.constFind(renderModel());
+        return it != rhiCtx->m_instanceBuffersPerModel.cend() ? it->subsetLodData.values()
+                                                              : QList<QSSGRhiInstanceBufferData::SubsetLodData>();
+    }
+
+    // The world space position of an instance. The Model has no rotation or scale that moves
+    // the instances, only its position, and is in a Node without a transform.
+    QVector3D instancePosition(const QSSGRenderInstanceTableEntry &instance) const
+    {
+        return QVector3D(instance.row0.w(), instance.row1.w(), instance.row2.w()) + model->position();
+    }
+
+    QQuickView view;
+    QQuick3DModel *model = nullptr;
+    QQuick3DNode *camera = nullptr;
+};
+
+// The instances the per-level data holds for level.
+static QSpan<const QSSGRenderInstanceTableEntry> levelInstances(const QSSGRhiInstanceBufferData::SubsetLodData &data,
+                                                                int level)
+{
+    const auto *instances = reinterpret_cast<const QSSGRenderInstanceTableEntry *>(data.data.constData());
+    // The levels are one after the other.
+    const int first = std::accumulate(data.counts.cbegin(), data.counts.cbegin() + level, 0);
+    return QSpan(instances + first, data.counts[level]);
+}
+
+struct InstanceLevel
+{
+    float distance;
+    int level;
+};
+
+// The level and the depth along the view direction of each instance in the per-level data,
+// nearest first. The levels are selected by that depth, to the nearest point of the bounds, which
+// is in the same order for instances of the same size and orientation.
+static QList<InstanceLevel> instanceLevels(const AutoLodScene &scene,
+                                           const QSSGRhiInstanceBufferData::SubsetLodData &data)
+{
+    QList<InstanceLevel> result;
+    for (int level = 0; level < data.levelCount; ++level) {
+        for (const QSSGRenderInstanceTableEntry &instance : levelInstances(data, level)) {
+            const QVector3D toInstance = scene.instancePosition(instance) - scene.camera->scenePosition();
+            result.append({ QVector3D::dotProduct(toInstance, scene.camera->forward()), level });
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const InstanceLevel &a, const InstanceLevel &b) {
+        return a.distance < b.distance;
+    });
+    return result;
+}
+
+// Whether the level never gets finer with the distance.
+static bool levelsFollowDistance(const QList<InstanceLevel> &levels)
+{
+    for (qsizetype i = 1; i < levels.size(); ++i) {
+        if (levels[i].level < levels[i - 1].level)
+            return false;
+    }
+    return true;
+}
+
+static int levelSum(const QList<InstanceLevel> &levels)
+{
+    int sum = 0;
+    for (const InstanceLevel &level : levels)
+        sum += level.level;
+    return sum;
+}
+
+// The levels of the instances follow their depth along the view direction, and are selected
+// again when the camera or the model moves.
+void tst_Instancing::autoLod()
+{
+    AutoLodScene scene(this);
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+
+    auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    auto levels = instanceLevels(scene, data.first());
+    QCOMPARE(levels.size(), 10);
+    QVERIFY(levelsFollowDistance(levels));
+    QCOMPARE(levels.first().level, 0);
+    QVERIFY(levels.last().level > 0);
+    const int nearSum = levelSum(levels);
+
+    // All the instances get farther away, and at least one gets a coarser level.
+    scene.camera->setZ(20000);
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    levels = instanceLevels(scene, data.first());
+    QCOMPARE(levels.size(), 10);
+    QVERIFY(levelsFollowDistance(levels));
+    QVERIFY(levelSum(levels) > nearSum);
+
+    scene.camera->setZ(0);
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    QCOMPARE(levelSum(instanceLevels(scene, data.first())), nearSum);
+
+    // The position of the model moves the instances.
+    scene.model->setZ(-20000);
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    levels = instanceLevels(scene, data.first());
+    QCOMPARE(levels.size(), 10);
+    QVERIFY(levelsFollowDistance(levels));
+    QVERIFY(levelSum(levels) > nearSum);
+
+    // The scale of the model does not move the instances, but makes the level switch
+    // distances longer.
+    scene.model->setZ(0);
+    scene.model->setScale(QVector3D(3, 1, 1));
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    levels = instanceLevels(scene, data.first());
+    QCOMPARE(levels.size(), 10);
+    QVERIFY(levelsFollowDistance(levels));
+    QVERIFY(levelSum(levels) < nearSum);
+}
+
+// The levels are selected by the size on screen, so the scale of an instance makes its level
+// switch distances longer, exactly like the same scale of the model does.
+void tst_Instancing::autoLodInstanceScale()
+{
+    AutoLodScene scene(this);
+    QVERIFY(scene.isValid());
+
+    const auto levelsWith = [this, &scene](const QVector3D &modelScale, const QVector3D &instanceScale) {
+        scene.model->setScale(modelScale);
+        QList<int> result;
+        if (!scene.view.rootObject()->setProperty("instanceScale", instanceScale) || grab(&scene.view).isNull())
+            return result;
+        const auto data = scene.autoLodData();
+        if (data.size() != 1)
+            return result;
+        const auto levels = instanceLevels(scene, data.first());
+        for (const InstanceLevel &level : levels)
+            result.append(level.level);
+        return result;
+    };
+
+    const QVector3D one(1, 1, 1);
+    const QList<int> unscaled = levelsWith(one, one);
+    QCOMPARE(unscaled.size(), 10);
+
+    for (const QVector3D &scale : { QVector3D(3, 3, 3), QVector3D(3, 1, 1), QVector3D(1, 1, 3) }) {
+        const QList<int> scaledModel = levelsWith(scale, one);
+        QCOMPARE(scaledModel.size(), 10);
+        QVERIFY(scaledModel != unscaled);
+        QCOMPARE(levelsWith(one, scale), scaledModel);
+    }
+
+    // What counts is the largest scale the instance is drawn with, not the product of the
+    // largest scales of the model and the instance, which can be along different axes.
+    QCOMPARE(levelsWith(QVector3D(3, 1, 1), QVector3D(1, 3, 3)), levelsWith(QVector3D(3, 3, 3), one));
+    QCOMPARE(levelsWith(QVector3D(3, 1, 1), QVector3D(1.0f / 3.0f, 1, 1)), unscaled);
+
+    // Instances that are smaller than the mesh get coarser levels.
+    const QList<int> smaller = levelsWith(one, QVector3D(0.25f, 0.25f, 0.25f));
+    QCOMPARE(smaller.size(), 10);
+    QVERIFY(std::accumulate(smaller.cbegin(), smaller.cend(), 0)
+            > std::accumulate(unscaled.cbegin(), unscaled.cend(), 0));
+}
+
+// With frustumCullingEnabled, the instances outside of the view are not drawn.
+void tst_Instancing::autoLodCulling()
+{
+    AutoLodScene scene(this, { { QLatin1String("culling"), true } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+
+    auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    QCOMPARE(instanceLevels(scene, data.first()).size(), 10);
+
+    // Looking to the left, the instances on the right are out of view.
+    scene.camera->setEulerRotation(QVector3D(0, 60, 0));
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    auto levels = instanceLevels(scene, data.first());
+    QVERIFY(levels.size() > 0);
+    QVERIFY(levels.size() < 10);
+    QVERIFY(levelsFollowDistance(levels));
+
+    // Looking back, all of them are.
+    scene.camera->setEulerRotation(QVector3D(0, 180, 0));
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    QCOMPARE(instanceLevels(scene, data.first()).size(), 0);
+
+    scene.camera->setEulerRotation(QVector3D(0, 0, 0));
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    QCOMPARE(instanceLevels(scene, data.first()).size(), 10);
+}
+
+// instancingLodMin/Max limit the instances to a range of distances from the camera, and the
+// levels are selected among those. The instance buffer that the passes without per-level data
+// draw holds the same instances.
+void tst_Instancing::autoLodRange()
+{
+    AutoLodScene scene(this, { { QLatin1String("lodMax"), 1500.0 } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+
+    auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    auto levels = instanceLevels(scene, data.first());
+    QVERIFY(levels.size() > 0);
+    QVERIFY(levels.size() < 10);
+    QVERIFY(levelsFollowDistance(levels));
+    QCOMPARE(levels.first().level, 0);
+    QVERIFY(levels.last().level > 0);
+    for (const InstanceLevel &level : std::as_const(levels))
+        QVERIFY(level.distance < 3000.0f);
+    QCOMPARE(scene.renderModel()->instanceCount(), int(levels.size()));
+
+    // Without the range, all the instances are drawn again.
+    QVERIFY(scene.view.rootObject()->setProperty("lodMax", -1.0));
+    QVERIFY(!grab(&scene.view).isNull());
+    data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    QCOMPARE(instanceLevels(scene, data.first()).size(), 10);
+    QCOMPARE(scene.renderModel()->instanceCount(), 10);
+}
+
+// Each view that draws the model has its own levels, as the views draw in the same frame.
+void tst_Instancing::autoLodTwoViews()
+{
+    AutoLodScene scene(this, { { QLatin1String("secondView"), true } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+
+    const auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 2);
+    // Both cameras are at the origin, the second one selects coarser levels.
+    const auto levels0 = instanceLevels(scene, data[0]);
+    const auto levels1 = instanceLevels(scene, data[1]);
+    QCOMPARE(levels0.size(), 10);
+    QCOMPARE(levels1.size(), 10);
+    QVERIFY(levelsFollowDistance(levels0));
+    QVERIFY(levelsFollowDistance(levels1));
+    QVERIFY(levelSum(levels0) != levelSum(levels1));
+}
+
+// A depth sorted table does not get the automatic per-instance level, so that it is drawn in one
+// draw call in the sorted order, and gets it again when it is no longer sorted.
+void tst_Instancing::autoLodSorted()
+{
+    AutoLodScene scene(this, { { QLatin1String("depthSorting"), true } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    QVERIFY(scene.autoLodData().isEmpty());
+
+    QVERIFY(scene.view.rootObject()->setProperty("depthSorting", false));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 1);
+
+    // The data is released at the end of the first frame that does not use it.
+    QVERIFY(scene.view.rootObject()->setProperty("depthSorting", true));
+    QVERIFY(!grab(&scene.view).isNull());
+    QVERIFY(scene.autoLodData().isEmpty());
+}
+
+void tst_Instancing::autoLodDepthToBounds_data()
+{
+    QTest::addColumn<QVector3D>("instanceScale");
+    QTest::newRow("unscaled") << QVector3D(1, 1, 1);
+    QTest::newRow("scaled") << QVector3D(3, 3, 3);
+}
+
+// The level of each instance follows its depth along the view direction to the nearest point of
+// its bounding sphere, as a single model is measured to its bounds, with the switch distances
+// grown by the scale of the instance.
+void tst_Instancing::autoLodDepthToBounds()
+{
+    QFETCH(QVector3D, instanceScale);
+    AutoLodScene scene(this, { { QLatin1String("spreadTable"), true },
+                               { QLatin1String("instanceScale"), instanceScale } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    const auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    const auto &subsetLod = data.first();
+    QVERIFY(!subsetLod.lodDistancesSq.isEmpty());
+
+    // The mesh has one subset, so its bounds are those of the model, unscaled and centred on
+    // its origin as the model has no transform but its position.
+    const QQuick3DBounds3 bounds = scene.model->bounds();
+    const QVector3D boundsCenter = (bounds.minimum() + bounds.maximum()) / 2;
+    const float boundsRadius = (bounds.maximum() - bounds.minimum()).length() / 2;
+    const float scale = instanceScale.x();
+    const QVector3D cameraPosition = scene.camera->scenePosition();
+    const QVector3D viewDirection = scene.camera->forward();
+
+    // The level the instance at position gets when it is measured by distance.
+    const auto levelAt = [&subsetLod, scale](float distance) {
+        int level = 0;
+        for (float switchSq : subsetLod.lodDistancesSq) {
+            if (distance < qSqrt(switchSq) * scale)
+                break;
+            ++level;
+        }
+        return level;
+    };
+
+    int instanceCount = 0;
+    bool radialDiffers = false;
+    bool radiusDiffers = false;
+    for (int level = 0; level < subsetLod.levelCount; ++level) {
+        for (const QSSGRenderInstanceTableEntry &instance : levelInstances(subsetLod, level)) {
+            const QVector3D toCenter = scene.instancePosition(instance) + boundsCenter * scale - cameraPosition;
+            const float depth = qAbs(QVector3D::dotProduct(toCenter, viewDirection));
+            const float radius = boundsRadius * scale;
+            QCOMPARE(level, levelAt(qMax(0.0f, depth - radius)));
+            // The scene has to tell the right measure from these two.
+            radialDiffers |= levelAt(qMax(0.0f, toCenter.length() - radius)) != level;
+            radiusDiffers |= levelAt(depth) != level;
+            ++instanceCount;
+        }
+    }
+    QCOMPARE(instanceCount, 30);
+    QVERIFY(radialDiffers);
+    QVERIFY(radiusDiffers);
+}
+
+// With an orthographic camera the levels do not follow the camera, but the instances within
+// instancingLodMax do, and the levels are rebuilt from them when the camera moves.
+void tst_Instancing::autoLodOrthographicRange()
+{
+    constexpr float lodMax = 1000.0f;
+    AutoLodScene scene(this, { { QLatin1String("orthographic"), true },
+                               { QLatin1String("lodMax"), lodMax } });
+    QVERIFY(scene.isValid());
+
+    const auto instancesInRange = [&scene]() {
+        const QSSGRenderInstanceTable *table = scene.renderModel()->instanceTable;
+        const auto *entries = reinterpret_cast<const QSSGRenderInstanceTableEntry *>(table->constData());
+        int count = 0;
+        for (int i = 0; i < table->count(); ++i)
+            count += (scene.instancePosition(entries[i]) - scene.camera->scenePosition()).length() < lodMax;
+        return count;
+    };
+    const auto instancesInLevels = [&scene]() {
+        const auto data = scene.autoLodData();
+        int count = 0;
+        for (const auto &subsetLod : data)
+            count += std::accumulate(subsetLod.counts.cbegin(), subsetLod.counts.cend(), 0);
+        return count;
+    };
+
+    QVERIFY(!grab(&scene.view).isNull());
+    const int nearCount = instancesInRange();
+    QVERIFY(nearCount > 0);
+    QCOMPARE(instancesInLevels(), nearCount);
+
+    scene.camera->setZ(-700);
+    QVERIFY(!grab(&scene.view).isNull());
+    QVERIFY(instancesInRange() != nearCount);
+    QCOMPARE(instancesInLevels(), instancesInRange());
+}
+
+// The levels are selected again when the camera moves, also by a small amount.
+void tst_Instancing::autoLodCameraMoved()
+{
+    AutoLodScene scene(this);
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    const QVector3D selectedAt = scene.autoLodData().first().cameraPosition;
+
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().first().cameraPosition, selectedAt);
+
+    scene.camera->setZ(scene.camera->z() + 0.5f);
+    QVERIFY(!grab(&scene.view).isNull());
+    QVERIFY(qFuzzyCompare(scene.autoLodData().first().cameraPosition, scene.camera->scenePosition()));
+    QVERIFY(scene.autoLodData().first().cameraPosition != selectedAt);
+}
+
+void tst_Instancing::autoLodStill_data()
+{
+    QTest::addColumn<QVariantMap>("properties");
+
+    QTest::newRow("table") << QVariantMap();
+    QTest::newRow("culling") << QVariantMap { { QStringLiteral("culling"), true } };
+    QTest::newRow("range") << QVariantMap { { QStringLiteral("lodMax"), 1500.0 } };
+    QTest::newRow("orthographic") << QVariantMap { { QStringLiteral("orthographic"), true } };
+    QTest::newRow("instance-index") << QVariantMap { { QStringLiteral("instanceIndexMaterial"), true } };
+}
+
+// The levels are selected again only when what they depend on changes, not in every frame
+// while the camera, the model and the table stand still.
+void tst_Instancing::autoLodStill()
+{
+    QFETCH(QVariantMap, properties);
+
+    AutoLodScene scene(this, properties);
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    const auto selected = scene.autoLodData();
+    QCOMPARE(selected.size(), 1);
+
+    // A new clear color makes the view render a frame, with the same levels.
+    for (int frame = 1; frame <= 3; ++frame) {
+        QVERIFY(scene.view.rootObject()->setProperty("clearColor", QColor(frame, frame, frame)));
+        QVERIFY(!grab(&scene.view).isNull());
+    }
+    const auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    QCOMPARE(data.first().generation, selected.first().generation);
+}
+
+// A model that switches to another table gets the levels of that one, even when the two tables
+// have the same update count.
+void tst_Instancing::autoLodTableSwitch()
+{
+    AutoLodScene scene(this);
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    QVERIFY(scene.view.rootObject()->setProperty("mirroredTable", true));
+    QVERIFY(!grab(&scene.view).isNull());
+
+    const auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    const QSSGRenderInstanceTable *table = scene.renderModel()->instanceTable;
+    QVERIFY(table);
+    const auto *entries = reinterpret_cast<const QSSGRenderInstanceTableEntry *>(table->constData());
+    QList<QVector3D> expected;
+    for (int i = 0; i < table->count(); ++i)
+        expected.append(scene.instancePosition(entries[i]));
+
+    QList<QVector3D> actual;
+    for (int level = 0; level < data.first().levelCount; ++level) {
+        for (const QSSGRenderInstanceTableEntry &instance : levelInstances(data.first(), level))
+            actual.append(scene.instancePosition(instance));
+    }
+    QCOMPARE(actual.size(), expected.size());
+    for (const QVector3D &position : std::as_const(actual))
+        QVERIFY2(expected.contains(position), "a level holds an instance of the old table");
+}
+
+// The depth and the normal passes draw each instance at its own level, as the main pass does:
+// their silhouettes are those of the digits the main pass draws, white on black.
+void tst_Instancing::autoLodDepthAndNormalPasses()
+{
+    const auto grabWith = [this](const QVariantMap &properties) {
+        AutoLodScene scene(this, properties);
+        return scene.isValid() ? grab(&scene.view) : QImage();
+    };
+    const QImage scene = grabWith({});
+    QVERIFY(!scene.isNull());
+
+    for (const char *property : { "depthSilhouette", "normalSilhouette" }) {
+        const QImage silhouette = grabWith({ { QLatin1String(property), true } });
+        QVERIFY(!silhouette.isNull());
+        QCOMPARE(silhouette.size(), scene.size());
+        int differing = 0;
+        int lit = 0;
+        for (int y = 0; y < scene.height(); ++y) {
+            for (int x = 0; x < scene.width(); ++x) {
+                const bool inScene = qGray(scene.pixel(x, y)) > 128;
+                lit += inScene;
+                differing += inScene != (qGray(silhouette.pixel(x, y)) > 128);
+            }
+        }
+        QVERIFY(lit > 0);
+        // Leave room for the edges, which the passes may rasterize differently.
+        QVERIFY2(differing < lit / 50, qPrintable(QStringLiteral("%1: %2 of %3 pixels differ")
+                                                     .arg(QLatin1String(property)).arg(differing).arg(lit)));
+    }
+}
+
+// The data of the automatic LOD is kept while the model is in the layer, also when it is out
+// of view, and released at the end of a frame of the layer that does not use it, or with
+// the View3D.
+void tst_Instancing::autoLodRelease()
+{
+    AutoLodScene scene(this, { { QLatin1String("culling"), true }, { QLatin1String("secondView"), true } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 2);
+
+    // A View3D that goes away releases its data, the other one keeps its own.
+    QQuickItem *secondView = scene.view.rootObject()->findChild<QQuickItem *>(QLatin1String("secondView"));
+    QVERIFY(secondView);
+    delete secondView;
+    // The renderer of the View3D is destroyed on the render thread, after the next frame.
+    for (int frame = 0; frame < 10 && scene.autoLodData().size() != 1; ++frame)
+        QVERIFY(waitForFrames(&scene.view, 1));
+    QCOMPARE(scene.autoLodData().size(), 1);
+
+    // Out of view, the model is culled, but its data is kept.
+    scene.camera->setEulerRotation(QVector3D(0, 180, 0));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 1);
+    scene.camera->setEulerRotation(QVector3D(0, 0, 0));
+
+    // A hidden model is not in the layer.
+    QVERIFY(scene.view.rootObject()->setProperty("modelVisible", false));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 0);
+    QVERIFY(scene.view.rootObject()->setProperty("modelVisible", true));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 1);
+
+    // A mesh without levels of detail does not use the automatic LOD.
+    scene.model->setSource(QUrl(QLatin1String("#Cube")));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 0);
+}
+
+// Inline View3Ds in one window prepare their frames before any of them renders, so their frames
+// overlap. The data of each of them is still released at the end of its frame when it does not
+// use it.
+void tst_Instancing::autoLodReleaseInlineViews()
+{
+    AutoLodScene scene(this, { { QLatin1String("secondView"), true }, { QLatin1String("inlineViews"), true } });
+    QVERIFY(scene.isValid());
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 2);
+
+    QVERIFY(scene.view.rootObject()->setProperty("modelVisible", false));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 0);
+
+    QVERIFY(scene.view.rootObject()->setProperty("modelVisible", true));
+    QVERIFY(!grab(&scene.view).isNull());
+    QCOMPARE(scene.autoLodData().size(), 2);
+}
+
 void tst_Instancing::instanceIndex_data()
 {
     QTest::addColumn<bool>("sorting");
@@ -606,6 +1201,71 @@ void tst_Instancing::instanceIndexDepthPass()
                  qPrintable(QStringLiteral("row %1: got %2, expected %3")
                                     .arg(row).arg(color.name(), want.name())));
     }
+}
+
+void tst_Instancing::autoLodInstanceIndex_data()
+{
+    QTest::addColumn<qreal>("lodMax");
+    QTest::newRow("table") << qreal(-1);
+    QTest::newRow("ranged") << qreal(1000);
+}
+
+// A CustomMaterial that reads INSTANCE_INDEX does not turn the automatic per-instance LOD off,
+// and gets the row of each instance in the table, although the instances are drawn level by
+// level, and with instancingLodMax only those in the range.
+void tst_Instancing::autoLodInstanceIndex()
+{
+    QFETCH(qreal, lodMax);
+
+    AutoLodScene scene(this, { { QStringLiteral("instanceIndexMaterial"), true },
+                               { QStringLiteral("lodMax"), lodMax } });
+    QVERIFY(scene.isValid());
+    const QImage image = grab(&scene.view);
+    QVERIFY(!image.isNull());
+
+    const auto data = scene.autoLodData();
+    QCOMPARE(data.size(), 1);
+    const QSSGRhiInstanceBufferData::SubsetLodData &subsetLod = data.first();
+    QVERIFY(std::count_if(subsetLod.counts.cbegin(), subsetLod.counts.cend(), [](int c) { return c > 0; }) > 1);
+
+    // The row of each instance of the levels has the same data in the table.
+    const QSSGRenderInstanceTable *table = scene.renderModel()->instanceTable;
+    QVERIFY(table);
+    const auto *tableEntries = reinterpret_cast<const QSSGRenderInstanceTableEntry *>(table->constData());
+    const auto *entries = reinterpret_cast<const QSSGRenderInstanceTableEntry *>(subsetLod.data.constData());
+    const qsizetype count = subsetLod.data.size() / qsizetype(sizeof(QSSGRenderInstanceTableEntry));
+    QCOMPARE(subsetLod.instanceIndices.size(), count);
+    if (lodMax < 0)
+        QCOMPARE(count, qsizetype(table->count()));
+    else
+        QVERIFY(count > 0 && count < table->count());
+    QSet<qint32> rows;
+    for (qsizetype i = 0; i < count; ++i) {
+        const qint32 row = subsetLod.instanceIndices[i];
+        QVERIFY(row >= 0 && row < table->count());
+        QVERIFY(std::memcmp(&entries[i], &tableEntries[row], sizeof(QSSGRenderInstanceTableEntry)) == 0);
+        rows.insert(row);
+    }
+    QCOMPARE(rows.size(), count);
+
+    // The instances are drawn with the colors of their rows, see autolodindex.vert, and with
+    // no others. The instances overlap, but each one shows some pixels.
+    QSet<int> expectedReds;
+    for (const qint32 row : std::as_const(rows))
+        expectedReds.insert((row + 1) * 20);
+    QSet<int> drawnReds;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor color = image.pixelColor(x, y);
+            if (color.blue() <= 200)
+                continue;
+            const int red = qRound(color.red() / 20.0) * 20;
+            QVERIFY2(qAbs(color.red() - red) <= FUZZ,
+                     qPrintable(QStringLiteral("red %1 at %2, %3 is not that of a row").arg(color.red()).arg(x).arg(y)));
+            drawnReds.insert(red);
+        }
+    }
+    QCOMPARE(drawnReds, expectedReds);
 }
 
 QTEST_MAIN(tst_Instancing)

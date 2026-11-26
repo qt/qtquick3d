@@ -72,6 +72,85 @@ is not transition between the different levels of detail which ideally
 should not be necessary with automatic level of detail, but may be desireable
 for certain use cases.
 
+\target instanced-lod
+\section2 Instanced models
+
+A \l Model drawn with \l {Instancing}{instancing} does not get one level of
+detail for the whole model: the instances can be spread over a large area, and
+one distance would not fit them all. Instead, each instance gets its own level,
+selected the same way as for a model without instancing: with the same ratios
+and the same \c levelOfDetailBias, by the depth along the view direction to the
+nearest point of the bounds, which for an instance is a sphere around it. The
+scale of an instance counts like the scale of a model: an instance that is drawn
+twice as large switches level at twice the distance. With an
+\l OrthographicCamera the distance does not change the size on screen, so the
+level of each instance follows its scale and the magnification of the camera.
+
+At most 12 levels are used for the instances: the original geometry and the
+first 11 levels of detail of the mesh. Instances that would get a coarser level
+get the last of these. \l {Model::instancingLodFactor}{instancingLodFactor} can
+still select any level of the mesh.
+
+Each level is drawn with a draw call of its own, with its instances in the
+order of the instance table. \c INSTANCE_INDEX in a \l CustomMaterial is still
+the row of each instance in the instance table.
+
+The levels are selected on the CPU, going through all the instances, so this
+increases the frame preparation time with large instance counts, as
+\l {Instancing::depthSortingEnabled}{depth sorting} does. This is done again
+when the model, the instance table or the camera changes, and not while they
+all stand still. A model with \l {Model::instancingLodMin}{instancingLodMin}
+or \l {Model::instancingLodMax}{instancingLodMax} that is drawn in several
+views with cameras in different places is the exception: its range, and so its
+levels, are selected again for each view in every frame.
+
+When the camera has \l {Camera::frustumCullingEnabled}{frustumCullingEnabled}
+set, this also leaves out the instances that are entirely outside the view of
+the camera, which otherwise would be processed by the GPU only to be clipped.
+This is not done when the view renders several views at once, as for XR, where
+the instances are drawn once for all of them.
+
+The level is selected for each instance when the mesh has levels of detail
+with an index buffer and level of detail is enabled on both the model and the
+camera (see \l {Model::levelOfDetailBias}{Model.levelOfDetailBias} and
+\l {Camera::levelOfDetailBias}{Camera.levelOfDetailBias}). In the following
+cases, all the instances get one level instead:
+
+\list
+\li The model sets \l {Model::instancingLodFactor}{instancingLodFactor}, which
+    picks one level for all the instances by hand, from \c 0.0 for the original
+    geometry to \c 1.0 for the coarsest level.
+\li The instance table is \l {Instancing::depthSortingEnabled}{depth sorted}.
+    It is drawn in one draw call, in the sorted order. Drawn level by level, the
+    instances would only be back to front within each level, as a larger
+    instance switches level farther away than a smaller one, and
+    semi-transparent instances could blend in the wrong order.
+\endlist
+
+The level is then the one given by \c instancingLodFactor, which is the
+original geometry when it is not set.
+
+To draw semi-transparent instances with a level for each instance, leave the
+instance table unsorted and set
+\l {SceneEnvironment::oitMethod}{SceneEnvironment.oitMethod} instead. Order
+independent transparency blends the instances in the right order whatever
+order they are drawn in.
+
+\l {Model::instancingLodMin}{instancingLodMin} and
+\l {Model::instancingLodMax}{instancingLodMax} limit the instances a model
+draws to a range of distances from the camera, in every pass. The level is
+then selected among the instances in the range, so a model can leave out the
+instances beyond some distance and still get the automatic level for the
+rest. Several models can also share one instance table and draw different
+ranges of it, each with its own material, and with the automatic level or
+with a level chosen by \c instancingLodFactor.
+
+When the level is selected for each instance, the shadow maps, reflection
+probes and motion vectors are drawn with the original geometry instead. They
+draw all the instances in the range of
+\c instancingLodMin and \c instancingLodMax, also those outside the view of the
+camera.
+
 \section1 Explicit Level of Detail
 
 The Explicit level of detail system is more flexible than the automatic
@@ -95,6 +174,17 @@ the explicit level of detail system:
 
 In the referenced example the \l LodManager is used to explicitly specify different mesh
 files for each level of detail of the marble bust.
+
+When a child of the LodManager is a model that uses
+\l {Instancing}{instancing}, the LodManager sets its
+\l {Model::instancingLodMin}{instancingLodMin} and
+\l {Model::instancingLodMax}{instancingLodMax} from the distances instead of
+its visibility, so that each instance is drawn by the child that matches its
+own distance, and such children are not cross-faded. When the geometry of such a child
+has levels of detail of its own, the level of each instance in its range is
+also selected \l {instanced-lod}{automatically}. Set
+\l {Model::instancingLodFactor}{instancingLodFactor} to \c 0.0 on the child to
+draw its original geometry instead.
 
 \snippet lodhelper/main.qml example
 

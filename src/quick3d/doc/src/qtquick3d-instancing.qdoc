@@ -63,10 +63,21 @@ Correct alpha blending requires that semi-transparent objects are rendered back-
 reason, QtQuick3D sorts opaque and semi-transparent objects separately, and renders them in the
 correct order. With instancing, however, the GPU will render the instances in the order specified by
 the instancing table, if \l {Instancing::depthSortingEnabled}{depth-sorting} is not turned on.
+When the \l {instanced-lod}{level of detail} of each instance is selected automatically, they are
+rendered one level at a time instead, the nearest level first, or the farthest for semi-transparent
+models, keeping the table order within each level.
 For performance reasons, QtQuick3D does not sort the table by default as it can take long time with
 large number of instances. This means that if semi-transparent instances overlap with each other,
 or with other semi-transparent objects, the results may look wrong. In general, the error is less
 visible when the opacity is low.
+
+A depth sorted instance table is drawn in one draw call, in the sorted order. So when the geometry
+of the model has \l {instanced-lod}{levels of detail}, all the instances in a sorted table are drawn
+at one level instead of at a level selected for each instance: the original geometry, or the level
+set by \l {Model::instancingLodFactor}{instancingLodFactor}. To blend semi-transparent instances
+correctly and keep the level of each instance, leave the table unsorted and use order independent
+transparency instead, set with \l {SceneEnvironment::oitMethod}{SceneEnvironment.oitMethod}, which
+does not depend on the order the instances are drawn in.
 
 Fully opaque objects together with non-overlapping semi-transparent objects will always be rendered
 correctly, since Qt uses depth buffer testing to avoid drawing behind opaque objects. However, the

@@ -73,15 +73,25 @@ QT_BEGIN_NAMESPACE
 
 /*!
     \qmlproperty bool Instancing::depthSortingEnabled
+    \default false
 
     Holds the depth sorting enabled value for the instance table. When enabled, instances are sorted
     and rendered from the furthest instance from the camera to the nearest i.e. back-to-front.
-    If disabled, which is the default, instances are rendered in the order they are specified in
-    the instance table.
+    If disabled, instances are rendered in the order they are specified in the instance table.
+    When the \l {instanced-lod}{level of detail} of each instance is selected automatically, they
+    are rendered one level at a time instead, the nearest level first, or the farthest for
+    semi-transparent models, keeping the table order within each level.
 
     \note The instances are only sorted against each other. Instances are not sorted against other
     objects in the scene.
     \note The sorting increases the frame preparation time especially with large instance counts.
+    \note A depth sorted table is drawn in one draw call, so a Model whose geometry has levels
+    of detail does not get the level of each instance selected automatically. All the instances
+    use the level given by \l {Model::instancingLodFactor}{instancingLodFactor}, which is the
+    original geometry when it is not set. To blend semi-transparent instances correctly and
+    keep the level of each instance, leave the table unsorted and use
+    \l {SceneEnvironment::oitMethod}{order independent transparency} instead, which does not
+    depend on the order the instances are drawn in. See \l {instanced-lod}{Instanced models}.
 */
 
 /*!
@@ -90,11 +100,20 @@ QT_BEGIN_NAMESPACE
     Holds the depth sorting enabled value for the instance table. When enabled, instances are sorted
     and rendered from the furthest instance from the camera to the nearest i.e. back-to-front.
     If disabled, which is the default, instances are rendered in the order they are specified in
-    the instance table.
+    the instance table. When the \l {instanced-lod}{level of detail} of each instance is selected
+    automatically, they are rendered one level at a time instead, the nearest level first, or the
+    farthest for semi-transparent models, keeping the table order within each level.
 
     \note The instances are only sorted against each other. Instances are not sorted against other
     objects in the scene.
     \note The sorting increases the frame preparation time especially with large instance counts.
+    \note A depth sorted table is drawn in one draw call, so a Model whose geometry has levels
+    of detail does not get the level of each instance selected automatically. All the instances
+    use the level given by \l {Model::instancingLodFactor}{Model.instancingLodFactor}, which is the
+    original geometry when it is not set. To blend semi-transparent instances correctly and
+    keep the level of each instance, leave the table unsorted and use
+    \l {SceneEnvironment::oitMethod}{order independent transparency} instead, which does not
+    depend on the order the instances are drawn in. See \l {instanced-lod}{Instanced models}.
 */
 
 /*!

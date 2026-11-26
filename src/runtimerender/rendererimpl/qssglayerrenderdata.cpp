@@ -1613,6 +1613,39 @@ static bool hasCustomBlendMode(const QSSGRenderCustomMaterial &material)
     return true;
 }
 
+// Whether an instanced subset gets the automatic per-instance level of detail, where each
+// instance is put in a level by its own size on screen: its distance from the
+// camera and the largest scale it is drawn with. With an orthographic camera the distance
+// does not change the size, and the level follows the scale and the magnification of the
+// camera, as for a single model.
+//
+// The instances are drawn grouped by level, so the instance number of the draw call is not the
+// row in the instance table, which the shaders that read INSTANCE_INDEX get from the rows of
+// the levels, see prepareAutoLodInstanceIndices().
+// A model that sets instancingLodFactor keeps the model wide level, which that picks by hand.
+// A depth sorted table keeps the model wide level too, so that it is drawn in one draw call in
+// the sorted order. Drawn per level, the order would only hold within each level: the instances
+// of a level are not all farther than those of the nearer levels, as a larger instance switches
+// level farther away.
+// instancingLodMin and instancingLodMax do not turn this off: they limit the instances the
+// model draws to a range of distances, and the levels are selected among those, see
+// prepareAutoLodInstancing().
+static bool usesAutoInstanceLod(const QSSGRenderModel &model,
+                                const QSSGRenderSubset &subset,
+                                float lodThreshold)
+{
+    if (lodThreshold <= 0.0f || model.levelOfDetailBias <= 0.0f || subset.lods.isEmpty())
+        return false;
+    // One indexed draw is issued per level.
+    if (!subset.rhi.indexBuffer)
+        return false;
+    if (model.instancingLodFactor >= 0.0f)
+        return false;
+    if (model.instanceTable && model.instanceTable->isDepthSortingEnabled())
+        return false;
+    return true;
+}
+
 // inModel is const to emphasize the fact that its members cannot be written
 // here: in case there is a scene shared between multiple View3Ds in different
 // QQuickWindows, each window may run this in their own render thread, while
@@ -1635,6 +1668,12 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
     const bool maybeDebugDraw = debugDrawSystem && debugDrawSystem->isEnabled();
 
     bool wasDirty = false;
+
+    // The automatic per-instance LOD keeps its data per layer, for the camera the layer is
+    // rendered with, see prepareAutoLodInstancing(). The preparation context of an extension
+    // with a camera of its own gets the model wide level instead.
+    const bool isLayerCamera = !allCameras.isEmpty() && !renderedCameras.isEmpty()
+            && allCameras.first() == renderedCameras.first();
 
     for (const QSSGRenderableNodeEntry &renderable : renderableModels) {
         if ((renderable.overridden & QSSGRenderableNodeEntry::Overridden::Disabled) != 0)
@@ -1796,6 +1835,10 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
 
             // Level Of Detail
             quint32 subsetLevelOfDetail = 0;
+            // Automatic per-instance LOD: subsetLevelOfDetail is not used for these, the draw
+            // call is made per level, see prepareAutoLodInstancing().
+            const bool autoInstanceLod = usesInstancing && isLayerCamera
+                    && usesAutoInstanceLod(model, theSubset, lodThreshold);
             if (!theSubset.lods.isEmpty() && lodThreshold > 0.0f) {
                 // Accounts for FOV
                 float lodDistanceMultiplier = camerasView[0]->getLevelOfDetailMultiplier();
@@ -1833,14 +1876,14 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
 
                 int currentLod = -1;
                 if (model.levelOfDetailBias > 0.0f) {
-
-                    // At this stage, the distance and position of the most detailed instance are unknown;
-                    // therefore, the level of detail is managed manually using instancingLodFactor.
-                    // lods only holds the simplified levels, so map the factor over lodsCount + 1
-                    // levels: 0 selects the original mesh (currentLod == -1), 1 the coarsest level.
-                    int lodsCount = theSubset.lods.size();
-                    if (model.instanceTable && lodsCount) {
-                        currentLod = qRound(lodsCount * qBound(0.f, model.instancingLodFactor, 1.f)) - 1;
+                    const int lodsCount = theSubset.lods.size();
+                    if (model.instanceTable) {
+                        // Without automatic per-instance LOD (set up below) the level is the same
+                        // for all instances and given by the instancingLodFactor. lods only holds
+                        // the simplified levels, so map the factor over lodsCount + 1 levels:
+                        // 0 selects the original mesh (currentLod == -1), 1 the coarsest level.
+                        if (!autoInstanceLod)
+                            currentLod = qRound(lodsCount * qBound(0.f, model.instancingLodFactor, 1.f)) - 1;
                     } else {
                         const float threshold = distanceThreshold * lodDistanceMultiplier;
                         const float modelBias = 1 / model.levelOfDetailBias;
@@ -1852,13 +1895,11 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                             currentLod = i;
                         }
                     }
-
                 }
-                if (currentLod == -1)
-                    subsetLevelOfDetail = 0;
-                else
-                    subsetLevelOfDetail = currentLod + 1;
-                if (maybeDebugDraw && debugDrawSystem->isEnabled(QSSGDebugDrawSystem::Mode::MeshLod))
+                Q_ASSERT(currentLod >= -1);
+                subsetLevelOfDetail = currentLod + 1;
+                // There is no one level to show for the automatic per-instance LOD.
+                if (maybeDebugDraw && !autoInstanceLod && debugDrawSystem->isEnabled(QSSGDebugDrawSystem::Mode::MeshLod))
                     debugDrawSystem->drawBounds(transformedBounds, QSSGDebugDrawSystem::levelOfDetailColor(subsetLevelOfDetail));
             }
 
@@ -2022,8 +2063,24 @@ bool QSSGLayerRenderData::prepareModelsForRender(QSSGRenderContextInterface &con
                                                                lights,
                                                                anyLightHasShadows);
             }
-            if (theRenderableObject) // NOTE: Should just go in with the ctor args
+            if (theRenderableObject) { // NOTE: Should just go in with the ctor args
                 theRenderableObject->camdistSq = getCameraDistanceSq(*theRenderableObject, allCameraData[0]);
+
+                // Set up automatic per-instance LOD, see usesAutoInstanceLod().
+                if (autoInstanceLod) {
+                    auto *sr = static_cast<QSSGSubsetRenderable *>(theRenderableObject);
+                    // The camera the levels are selected for, see isLayerCamera.
+                    const float lodDistMult = allCameras.first()->getLevelOfDetailMultiplier();
+                    sr->usesAutoLod = true;
+                    sr->autoLodLevelCount = qMin(int(theSubset.lods.size()) + 1,
+                                                 QSSGSubsetRenderable::MaxAutoLodLevels);
+                    sr->autoLodThresholdFactor = 1.0f / (model.levelOfDetailBias * lodDistMult * lodThreshold);
+                    // Used in this frame even when the model is culled later, which keeps the
+                    // data when the model is out of view, see releaseUnusedAutoLodData().
+                    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(contextInterface.rhiContext().get());
+                    rhiCtxD->instanceBufferData(&model).subsetLodData[{ &theSubset, &layer }].lastUsedFrame = renderer->frameCount();
+                }
+            }
         }
 
         // If the indices don't match then something's off and we need to adjust the subset renderable list size.
@@ -3255,6 +3312,7 @@ QSSGLayerRenderData::~QSSGLayerRenderData()
             rhiCtxD->cleanupDrawCallDataForCid(pass);
         for (const auto &userPass : userPasses)
             rhiCtxD->cleanupDrawCallDataForCid(&userPass);
+        rhiCtxD->releaseAutoLodData(&layer);
         // Extension-driven renderables are keyed on the owning extension
         // combined with the prep context slot (see prepareRenderables()), so
         // release those per context as well.
@@ -3324,6 +3382,187 @@ static void sortInstances(QSpan<QSSGRenderInstanceTableEntry> sortedInstances, Q
     // copy instances
     for (int i = 0; i < count; ++i)
         sortedInstances[i] = instances[sortData[i].indexOrOffset];
+}
+
+// The point p transformed by the 3x4 matrix of an instance.
+static QVector3D instanceMap(const QSSGRenderInstanceTableEntry &instance, const QVector3D &p)
+{
+    return { instance.row0.x() * p.x() + instance.row0.y() * p.y() + instance.row0.z() * p.z() + instance.row0.w(),
+             instance.row1.x() * p.x() + instance.row1.y() * p.y() + instance.row1.z() * p.z() + instance.row1.w(),
+             instance.row2.x() * p.x() + instance.row2.y() * p.y() + instance.row2.z() * p.z() + instance.row2.w() };
+}
+
+// The columns of the 3x3 rotation and scale part of global * instance * local, the axes of
+// the mesh as an instance is drawn.
+static std::array<QVector3D, 3> instanceWorldAxes(const QSSGRenderInstanceTableEntry &instance,
+                                                  const QSSGRhiInstancePlacement &placement)
+{
+    std::array<QVector3D, 3> axes;
+    for (int i = 0; i < 3; ++i) {
+        const QVector3D &axis = placement.localAxes[i];
+        const QVector3D inInstance(instance.row0.x() * axis.x() + instance.row0.y() * axis.y() + instance.row0.z() * axis.z(),
+                                   instance.row1.x() * axis.x() + instance.row1.y() * axis.y() + instance.row1.z() * axis.z(),
+                                   instance.row2.x() * axis.x() + instance.row2.y() * axis.y() + instance.row2.z() * axis.z());
+        axes[i] = placement.global.mapVector(inInstance);
+    }
+    return axes;
+}
+
+// The square of the largest scale an instance is drawn with, the longest of its axes. Without a
+// scale in the instance this is the scale of the model.
+static float instanceWorldScaleSq(const std::array<QVector3D, 3> &axes)
+{
+    return qMax(axes[0].lengthSquared(), qMax(axes[1].lengthSquared(), axes[2].lengthSquared()));
+}
+
+// The square of at most how much the transform of an instance stretches a vector, which scales
+// its bounding sphere. It is never too small, so the sphere always holds the instance. A vector
+// v of length 1 is mapped to v.x * axes[0] + v.y * axes[1] + v.z * axes[2], whose squared length
+// is the sum of v[i] * v[j] * dot(axes[i], axes[j]) over all i and j. As |v[i] * v[j]| is at most
+// (v[i] * v[i] + v[j] * v[j]) / 2, that is at most the largest sum, over one axis, of the
+// absolute dot products of that axis with all three. With perpendicular axes, the dot products
+// of different axes are 0, and this is exactly the longest axis squared. A non-uniform scale
+// under a rotation further up skews the axes, and the result grows with how much.
+static float instanceWorldStretchSq(const std::array<QVector3D, 3> &axes)
+{
+    float result = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        float rowSum = axes[i].lengthSquared();
+        for (int j = 0; j < 3; ++j) {
+            if (j != i)
+                rowSum += std::abs(QVector3D::dotProduct(axes[i], axes[j]));
+        }
+        result = qMax(result, rowSum);
+    }
+    return result;
+}
+
+static QSSGRhiInstancePlacement instancePlacement(const QSSGLayerRenderData &layerData,
+                                                  const QSSGSubsetRenderable &renderable)
+{
+    const auto &[local, global] = layerData.getInstanceTransforms(renderable.modelContext.model);
+    const QSSGBounds3 &bounds = renderable.subset.bounds;
+    QSSGRhiInstancePlacement placement;
+    placement.global = global;
+    for (int i = 0; i < 3; ++i)
+        placement.localAxes[i] = local.column(i).toVector3D();
+    placement.boundsCenter = local.map(bounds.center());
+    placement.boundsRadius = bounds.extents().length();
+    return placement;
+}
+
+// Distributes instances across LOD levels by their distance from the camera.
+// lodDistancesSq[i] is the squared world-space distance at which LOD level (i+1) activates for an
+// instance drawn with a scale of 1. The distances grow with the largest scale the instance is
+// drawn with, as they do for a single model, since what selects the level is the size on screen.
+// As for a single model, which measures to its bounds, the distance is the depth along the view
+// direction to the nearest point of the bounding sphere of the instance, 0 when the sphere
+// reaches the camera plane. With an orthographic camera the distance does not change the size
+// on screen, and it is 1 there, as for a single model, so the level follows the scale of the
+// instance and the magnification of the camera, which is in lodDistancesSq.
+// Index 0 = full detail, 1 = first reduction, etc.
+// When frustum is non-null, instances whose world-space bounding sphere lies entirely outside the
+// frustum are left out of all the levels (not drawn at all).
+// The instances of each level are put in subsetLod.data one level after the other, and their
+// rows in the table in subsetLod.instanceIndices: sourceInstanceIndices has the row of each of
+// instances, which are the table itself when it is empty.
+// levelOfInstance is scratch space.
+static void distributeInstancesToLods(QSSGRhiInstanceBufferData::SubsetLodData &subsetLod,
+                                      QList<quint8> &levelOfInstance,
+                                      QSpan<const QSSGRenderInstanceTableEntry> instances,
+                                      QSpan<const qint32> sourceInstanceIndices,
+                                      const QSSGRhiInstancePlacement &placement,
+                                      const QVector3D &cameraPosition,
+                                      const QVector3D &cameraDirection,
+                                      bool orthographic,
+                                      QSpan<const float> lodDistancesSq,
+                                      const QSSGClippingFrustum *frustum)
+{
+    constexpr int maxLevels = QSSGRhiInstanceBufferData::MaxAutoLodLevels;
+    const int numLods = int(lodDistancesSq.size()) + 1;
+    Q_ASSERT(numLods <= maxLevels);
+
+    // Do not hold on to the memory of a much larger distribution, such as after the camera
+    // moved away from a part of the table, or of a much larger table. Arrays less than twice
+    // what they need, plus 4096 elements, at most 16 KiB here, are kept, so that the arrays of
+    // small tables are not reallocated whenever the instances in view change.
+    const auto resizeScratch = [](auto &array, qsizetype size) {
+        const bool shrink = array.capacity() > 2 * size + 4096;
+        array.resize(size);
+        if (shrink)
+            array.squeeze();
+    };
+
+    // First find the level of each instance, so that the data is allocated for the number of
+    // instances in view, and each level starts where the previous one ends.
+    constexpr quint8 culled = 0xFF;
+    const qsizetype count = instances.size();
+    // The instances in a range keep their rows in sourceInstanceIndices, while the table itself is
+    // in the order of its rows.
+    const bool ranged = !sourceInstanceIndices.isEmpty();
+    Q_ASSERT(!ranged || sourceInstanceIndices.size() >= count);
+    resizeScratch(levelOfInstance, count);
+    std::array<qsizetype, maxLevels> levelCounts {};
+
+    for (qsizetype instanceIndex = 0; instanceIndex < count; ++instanceIndex) {
+        const QSSGRenderInstanceTableEntry &instance = instances[instanceIndex];
+        const std::array<QVector3D, 3> axes = instanceWorldAxes(instance, placement);
+        const QVector3D center = placement.global.map(instanceMap(instance, placement.boundsCenter));
+        const float radius = std::sqrt(instanceWorldStretchSq(axes)) * placement.boundsRadius;
+
+        // Leaves out the instance when its bounding sphere is entirely outside one of the
+        // planes of the frustum: intersectsWith() accepts a point down to -radius behind each.
+        if (frustum && !frustum->intersectsWith(center, -radius)) {
+            levelOfInstance[instanceIndex] = culled;
+            continue;
+        }
+
+        float distSq = 1.0f;
+        if (!orthographic) {
+            const QVector3D toCenter = center - cameraPosition;
+            const float depth = std::abs(QVector3D::dotProduct(toCenter, cameraDirection));
+            const float distance = qMax(0.0f, depth - radius);
+            distSq = distance * distance;
+        }
+        const float scaleSq = instanceWorldScaleSq(axes);
+
+        // The first level whose distance is not reached ends the search, as for a
+        // single model.
+        int lod = 0;
+        for (int l = 0; l < lodDistancesSq.size(); ++l) {
+            if (distSq < lodDistancesSq[l] * scaleSq)
+                break;
+            lod = l + 1;
+        }
+
+        levelOfInstance[instanceIndex] = quint8(lod);
+        ++levelCounts[lod];
+    }
+
+    std::array<qsizetype, maxLevels> nextInstance {};
+    qsizetype total = 0;
+    subsetLod.counts = {};
+    for (int l = 0; l < numLods; ++l) {
+        nextInstance[l] = total;
+        total += levelCounts[l];
+        subsetLod.counts[l] = int(levelCounts[l]);
+    }
+    subsetLod.levelCount = numLods;
+
+    resizeScratch(subsetLod.data, total * qsizetype(sizeof(QSSGRenderInstanceTableEntry)));
+    resizeScratch(subsetLod.instanceIndices, total);
+    auto *dest = reinterpret_cast<QSSGRenderInstanceTableEntry *>(subsetLod.data.data());
+    for (qsizetype instanceIndex = 0; instanceIndex < count; ++instanceIndex) {
+        const quint8 level = levelOfInstance[instanceIndex];
+        if (level != culled) {
+            const qsizetype next = nextInstance[level]++;
+            dest[next] = instances[instanceIndex];
+            subsetLod.instanceIndices[next] = ranged ? sourceInstanceIndices[instanceIndex]
+                                                     : qint32(instanceIndex);
+        }
+    }
+    ++subsetLod.generation;
+    subsetLod.instanceIndicesDirty = true;
 }
 
 // Keeps the instances whose distance from the camera to where they are drawn is in
@@ -3555,8 +3794,10 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         } else {
             qWarning() << "NO DATA IN INSTANCE TABLE";
         }
-        // The rows for INSTANCE_INDEX follow the data, see prepareInstanceIndices().
+        // The rows for INSTANCE_INDEX follow the data, see prepareInstanceIndices(), and so do
+        // the levels of the automatic per-instance LOD, see prepareAutoLodInstancing().
         instanceData.instanceIndicesDirty = true;
+        ++instanceData.generation;
         if (!usesLod)
             instanceData.lodInstanceIndices.clear();
         instanceData.table = table;
@@ -3572,6 +3813,166 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         renderable->instanceIndexBuffer = prepareInstanceIndices(rhiCtx, instanceData, *table,
                                                                  usesLod);
     return instanceBuffer;
+}
+
+// The rows in the instance table of the instances of the levels set up by
+// prepareAutoLodInstancing(), for the shaders that read INSTANCE_INDEX, as prepareInstanceIndices()
+// does for the instance buffer of the model. The draw call of each level binds them from the
+// first instance of the level, see RenderHelpers::rhiDrawAutoLodInstanced(). Returns the buffer,
+// or null when it cannot be created.
+static QRhiBuffer *prepareAutoLodInstanceIndices(QSSGRhiContext *rhiCtx,
+                                                 QSSGRhiInstanceBufferData::SubsetLodData &subsetLod)
+{
+    // As many rows as the buffer of the levels has room for instances, so that it is resized
+    // with that one.
+    const quint32 size = subsetLod.buffer->size() / quint32(sizeof(QSSGRenderInstanceTableEntry))
+            * quint32(sizeof(qint32));
+    bool update = subsetLod.instanceIndicesDirty;
+    if (!subsetLod.instanceIndexBuffer || subsetLod.instanceIndexBuffer->size() != size) {
+        if (!subsetLod.instanceIndexBuffer) {
+            subsetLod.instanceIndexBuffer = rhiCtx->rhi()->newBuffer(QRhiBuffer::Dynamic,
+                                                                     QRhiBuffer::VertexBuffer, size);
+        } else {
+            subsetLod.instanceIndexBuffer->setSize(size);
+        }
+        if (!subsetLod.instanceIndexBuffer->create()) {
+            qWarning("Failed to create the buffer of the instance table rows for INSTANCE_INDEX");
+            delete subsetLod.instanceIndexBuffer;
+            subsetLod.instanceIndexBuffer = nullptr;
+            return nullptr;
+        }
+        update = true;
+    }
+    if (update && !subsetLod.instanceIndices.isEmpty()) {
+        const quint32 indicesSize = quint32(subsetLod.instanceIndices.size() * sizeof(qint32));
+        QRhiResourceUpdateBatch *rub = rhiCtx->rhi()->nextResourceUpdateBatch();
+        rub->updateDynamicBuffer(subsetLod.instanceIndexBuffer, 0, indicesSize,
+                                 subsetLod.instanceIndices.constData());
+        rhiCtx->commandBuffer()->resourceUpdate(rub);
+    }
+    subsetLod.instanceIndicesDirty = false;
+    return subsetLod.instanceIndexBuffer;
+}
+
+void QSSGLayerRenderData::prepareAutoLodInstancing(QSSGRhiContext *rhiCtx,
+                                                   QSSGSubsetRenderable *renderable,
+                                                   const QSSGLayerRenderData &layerData)
+{
+    QSSGRhiContextPrivate *rhiCtxD = QSSGRhiContextPrivate::get(rhiCtx);
+    auto &modelContext = renderable->modelContext;
+    if (!modelContext.model.instancing() || !renderable->usesAutoLod)
+        return;
+
+    auto *table = modelContext.model.instanceTable;
+    const QSSGRenderCameraDataList &cameraDatas = *layerData.renderedCameraData;
+    const QVector3D &cameraPosition = cameraDatas[0].position;
+    const QVector3D cameraDirection = cameraDatas[0].direction.normalized();
+    const bool orthographic = layerData.renderedCameras[0]->type == QSSGRenderGraphObject::Type::OrthographicCamera;
+    // The instances are culled by the frustum of the camera when it has frustumCullingEnabled
+    // set. Not with multiview, where they are drawn once for all the cameras.
+    const QSSGClippingFrustum *frustum = (cameraDatas.size() == 1 && cameraDatas[0].clippingFrustum.has_value())
+            ? &cameraDatas[0].clippingFrustum.value()
+            : nullptr;
+
+    QSSGRhiInstanceBufferData &instanceData = rhiCtxD->instanceBufferData(&modelContext.model);
+    QSSGRhiInstanceBufferData::SubsetLodData &subsetLod = instanceData.subsetLodData[{ &renderable->subset, &layerData.layer }];
+    // With instancingLodMin or instancingLodMax set, prepareInstancing() keeps the instances in
+    // that range of distances from the camera in the entry of the model, and the levels are
+    // selected among those. Otherwise the model draws the table itself. The table is not depth
+    // sorted, see usesAutoInstanceLod().
+    const bool ranged = renderable->instancingLodMin >= 0.0f || renderable->instancingLodMax >= 0.0f;
+
+    const QSSGRhiInstancePlacement placement = instancePlacement(layerData, *renderable);
+    const bool projectionChanged = subsetLod.orthographic != orthographic;
+    // With frustum culling, the view projection decides which instances are drawn, so any
+    // change of it selects the levels again, also for an orthographic camera.
+    const bool cullingChanged = subsetLod.culled != (frustum != nullptr);
+    const bool vpChanged = frustum && subsetLod.cameraViewProjection != cameraDatas[0].viewProjection;
+    const bool tableChanged = table != subsetLod.table || table->generation() != subsetLod.tableGeneration;
+    const int expectedLevels = renderable->autoLodLevelCount;
+    const bool levelsChanged = subsetLod.levelCount != expectedLevels;
+    // The squared distances at which the levels switch for an instance drawn with a scale of 1.
+    // The distances themselves are compared, rather than their inputs, since a new mesh can
+    // replace the subset with different distances.
+    decltype(subsetLod.lodDistancesSq) lodDistancesSq;
+    const auto &lods = renderable->subset.lods;
+    const int numSwitches = qMin(int(lods.size()), expectedLevels - 1);
+    for (int i = 0; i < numSwitches; ++i) {
+        const float d = lods[i].distance * renderable->autoLodThresholdFactor;
+        lodDistancesSq.push_back(d * d);
+    }
+    const bool distancesChanged = subsetLod.lodDistancesSq != lodDistancesSq;
+    const bool placementChanged = subsetLod.placement != placement;
+    // The copy in instanceData that the levels are built from was rebuilt, see
+    // prepareInstancing(): the camera or the model moved, or the range or the table changed.
+    const bool sourceChanged = subsetLod.sourceGeneration != instanceData.generation;
+    // With a perspective camera the level follows the depth of each instance, so the levels are
+    // selected again when the camera moves or turns, as prepareInstancing() does for a range.
+    const bool cameraMoved = !orthographic
+            && (!qFuzzyCompare(subsetLod.cameraPosition, cameraPosition)
+                || !qFuzzyCompare(subsetLod.cameraDirection, cameraDirection));
+
+    if (cameraMoved || projectionChanged || cullingChanged || vpChanged || tableChanged || levelsChanged
+        || distancesChanged || placementChanged || sourceChanged || !subsetLod.valid) {
+        const auto sourceInstances = ranged
+                ? instanceEntries(instanceData.lodData.constData(), instanceData.lodData.size(), modelContext.model.instanceLodCount)
+                : instanceEntries(table->constData(), table->dataSize(), table->count());
+
+        // The rows in the table of the source instances, for INSTANCE_INDEX.
+        const QSpan<const qint32> sourceInstanceIndices = ranged ? QSpan<const qint32>(instanceData.lodInstanceIndices) : QSpan<const qint32>();
+        distributeInstancesToLods(subsetLod, rhiCtxD->m_autoLodLevelOfInstance, sourceInstances, sourceInstanceIndices, placement,
+                                  cameraPosition, cameraDirection, orthographic, lodDistancesSq, frustum);
+
+        // One buffer holds all the levels. The instances in view change as the camera moves, so
+        // it grows with room to spare, up to the size of all the source instances, and only
+        // shrinks when it is much larger than needed. It is never empty, as a QRhiBuffer cannot be.
+        constexpr quint32 entrySize = sizeof(QSSGRenderInstanceTableEntry);
+        const quint32 dataSize = quint32(subsetLod.data.size());
+        const quint32 needed = qMax(dataSize, entrySize);
+        const quint32 sourceSize = qMax(quint32(sourceInstances.size()) * entrySize, needed);
+        const quint32 currentSize = subsetLod.buffer ? subsetLod.buffer->size() : 0;
+        if (currentSize < needed || currentSize > 4 * needed + 65536) {
+            const quint32 bufferSize = qMin(needed + needed / 2, sourceSize);
+            if (!subsetLod.buffer)
+                subsetLod.buffer = rhiCtx->rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, bufferSize);
+            else
+                subsetLod.buffer->setSize(bufferSize);
+            if (!subsetLod.buffer->create()) {
+                qWarning("Failed to create the instance buffer of the automatic level of detail");
+                // Draw none of the instances rather than from a buffer without memory, and try
+                // again in the next frame.
+                delete subsetLod.buffer;
+                subsetLod.buffer = nullptr;
+                subsetLod.valid = false;
+                renderable->autoLodBuffer = nullptr;
+                renderable->autoLodInstanceCounts = {};
+                return;
+            }
+        }
+        if (dataSize > 0) {
+            QRhiResourceUpdateBatch *rub = rhiCtx->rhi()->nextResourceUpdateBatch();
+            rub->updateDynamicBuffer(subsetLod.buffer, 0, dataSize, subsetLod.data.constData());
+            rhiCtx->commandBuffer()->resourceUpdate(rub);
+        }
+
+        subsetLod.cameraPosition = cameraPosition;
+        subsetLod.cameraDirection = cameraDirection;
+        subsetLod.cameraViewProjection = frustum ? cameraDatas[0].viewProjection : QMatrix4x4{};
+        subsetLod.culled = frustum != nullptr;
+        subsetLod.orthographic = orthographic;
+        subsetLod.table = table;
+        subsetLod.tableGeneration = table->generation();
+        subsetLod.lodDistancesSq = lodDistancesSq;
+        subsetLod.sourceGeneration = instanceData.generation;
+        subsetLod.placement = placement;
+        subsetLod.valid = true;
+    }
+
+    // The buffer and the counts for the draw calls.
+    renderable->autoLodBuffer = subsetLod.buffer;
+    renderable->autoLodInstanceCounts = subsetLod.counts;
+    if (usesInstanceIndex(renderable->material))
+        renderable->autoLodInstanceIndexBuffer = prepareAutoLodInstanceIndices(rhiCtx, subsetLod);
 }
 
 QSSGFrameData &QSSGLayerRenderData::getFrameData()

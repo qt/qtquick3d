@@ -24,6 +24,11 @@
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 #include <ssg/qssgrhicontext.h>
 
+#include <QtCore/qhash.h>
+#include <QtCore/qvarlengtharray.h>
+
+#include <array>
+
 QT_BEGIN_NAMESPACE
 
 struct QSSGRenderLayer;
@@ -849,6 +854,30 @@ struct QSSGRhiSortData
     int indexOrOffset = -1;
 };
 
+struct QSSGRenderSubset;
+
+// Where the renderer draws the instances of a model, see
+// QSSGRenderDataHelpers::calcInstanceTransforms(): a point p of the mesh is drawn at
+// global * instance * local * p, where instance is the transform in the instance table.
+struct QSSGRhiInstancePlacement
+{
+    QMatrix4x4 global;
+    std::array<QVector3D, 3> localAxes; // the columns of the 3x3 rotation and scale part of local
+    QVector3D boundsCenter; // local * the center of the bounds of the subset
+    float boundsRadius = 0.0f; // the radius of the bounds of the subset, in the space of the mesh
+
+    friend bool operator==(const QSSGRhiInstancePlacement &a, const QSSGRhiInstancePlacement &b)
+    {
+        return a.global == b.global && a.localAxes == b.localAxes
+                && a.boundsCenter == b.boundsCenter
+                && a.boundsRadius == b.boundsRadius;
+    }
+    friend bool operator!=(const QSSGRhiInstancePlacement &a, const QSSGRhiInstancePlacement &b)
+    {
+        return !(a == b);
+    }
+};
+
 struct QSSGRhiInstanceBufferData
 {
     QRhiBuffer *buffer = nullptr;
@@ -867,6 +896,10 @@ struct QSSGRhiInstanceBufferData
     // again when the data is rebuilt, see QSSGLayerRenderData::prepareInstancing().
     QRhiBuffer *instanceIndexBuffer = nullptr;
     bool instanceIndicesDirty = true;
+    // Incremented every time the data in buffer is rebuilt, so that the levels of the automatic
+    // per-instance LOD, which are built from it, are rebuilt too, see
+    // SubsetLodData::sourceGeneration.
+    quint32 generation = 0;
     float lodMin = -1.0f;
     float lodMax = -1.0f;
     // The table the data was built from, and its generation then.
@@ -874,6 +907,45 @@ struct QSSGRhiInstanceBufferData
     int tableGeneration = -1;
     bool owned = true;
     bool sorting = false;
+    // Automatic per-instance LOD
+    static constexpr int MaxAutoLodLevels = 12;
+    struct SubsetLodData {
+        // The instances of all the levels, level after level, as uploaded to buffer.
+        QRhiBuffer *buffer = nullptr;
+        QByteArray data;
+        // The row in the table of each instance in data, for INSTANCE_INDEX, and the buffer they
+        // are uploaded to, for the shaders that read it, again when the levels are rebuilt, see
+        // QSSGLayerRenderData::prepareAutoLodInstancing().
+        QList<qint32> instanceIndices;
+        QRhiBuffer *instanceIndexBuffer = nullptr;
+        bool instanceIndicesDirty = true;
+        quint32 generation = 0; // incremented every time the levels are rebuilt
+        std::array<int, MaxAutoLodLevels> counts {}; // the number of instances of each level
+        int levelCount = 0;
+        // The squared distances at which the levels switch, for an instance drawn with a scale
+        // of 1, that the levels were built with, see
+        // QSSGLayerRenderData::prepareAutoLodInstancing().
+        QVarLengthArray<float, MaxAutoLodLevels> lodDistancesSq;
+        QVector3D cameraPosition;
+        QVector3D cameraDirection;
+        QMatrix4x4 cameraViewProjection; // fingerprint for frustum change detection
+        QSSGRhiInstancePlacement placement;
+        // QSSGRhiInstanceBufferData::generation of the copy the levels were built from
+        quint32 sourceGeneration = 0;
+        // The table the levels were built from, and its generation then.
+        const QSSGRenderInstanceTable *table = nullptr;
+        int tableGeneration = -1;
+        quint32 lastUsedFrame = 0; // QSSGRenderer::frameCount(), see releaseUnusedAutoLodData()
+        bool culled = false;
+        bool orthographic = false; // the camera the levels were built for
+        bool valid = false;
+    };
+    // One entry per subset, as subsets may have different LOD counts, and per layer, as each
+    // View3D that draws the model has its own camera and draws in the same frame as the others.
+    // Like the meshes in QSSGBufferManager, an entry is used in a frame when the model is in the
+    // layer, culled or not, and released at the end of a frame of the layer that did not use it.
+    using SubsetLodKey = std::pair<const QSSGRenderSubset *, const QSSGRenderLayer *>;
+    QHash<SubsetLodKey, SubsetLodData> subsetLodData;
 };
 
 struct QSSGRhiParticleData
@@ -1163,6 +1235,11 @@ public:
     QSSGRhiDrawCallData &drawCallData(const QSSGRhiDrawCallDataKey &key);
     void releaseDrawCallData(QSSGRhiDrawCallData &dcd);
     void cleanupDrawCallData(const QSSGRenderModel *model);
+    // The data of the automatic per-instance LOD that layer did not use in the frame, as the
+    // model got a mesh without levels of detail, was hidden or removed from the layer.
+    void releaseUnusedAutoLodData(const QSSGRenderLayer *layer, quint32 frame);
+    // All the data of the automatic per-instance LOD of layer, which is going away.
+    void releaseAutoLodData(const QSSGRenderLayer *layer);
     void cleanupDrawCallDataForResource(const void *resource);
     void cleanupDrawCallDataForCid(const void *cid);
     void cleanupDrawCallDataForSkyMaterial(QSSGRenderSkyMaterial *skyMaterial);
@@ -1201,6 +1278,9 @@ public:
     QHash<QSSGRhiDummyTextureKey, QRhiTexture *> m_dummyTextures;
     QHash<QSSGRenderInstanceTable *, QSSGRhiInstanceBufferData> m_instanceBuffers;
     QHash<const QSSGRenderModel *, QSSGRhiInstanceBufferData> m_instanceBuffersPerModel;
+    // Scratch space for distributing instances to the levels of the automatic per-instance LOD,
+    // shared by all the models, see prepareAutoLodInstancing().
+    QList<quint8> m_autoLodLevelOfInstance;
     QHash<const QSSGRenderGraphObject *, QSSGRhiParticleData> m_particleData;
     QSSGRhiContextStats m_stats;
 };

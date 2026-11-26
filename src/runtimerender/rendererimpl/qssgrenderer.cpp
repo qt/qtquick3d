@@ -372,6 +372,11 @@ void QSSGRenderer::beginFrame(QSSGRenderLayer &layer, bool allowRecursion)
 bool QSSGRenderer::endFrame(QSSGRenderLayer &layer, bool allowRecursion)
 {
     const bool executeEndFrame = !(allowRecursion && (--m_activeFrameRef != 0));
+    // The data of the automatic per-instance LOD is kept per layer, so it can be released for
+    // each layer that ends its frame, also when the frames of several layers overlap, as with
+    // several View3Ds rendered inline in one window. m_frameCount only changes after the last
+    // of them.
+    QSSGRhiContextPrivate::get(m_contextInterface->rhiContext().get())->releaseUnusedAutoLodData(&layer, m_frameCount);
     if (executeEndFrame) {
         cleanupUnreferencedBuffers(&layer);
 

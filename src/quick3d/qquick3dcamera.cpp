@@ -84,6 +84,12 @@ QQuick3DCamera::QQuick3DCamera(QQuick3DNodePrivate &dd, QQuick3DNode *parent)
     most objects are inside the camera frustum, frustum culling is an unnecessary performance overhead.
     But for complex scenes where large parts are located outside the camera's view, enabling frustum
     culling may improve performance.
+
+    For an instanced Model that gets the level of detail of each instance
+    selected automatically, this also leaves out the instances outside the
+    camera frustum.
+
+    \sa {instanced-lod}{Instanced models}
 */
 bool QQuick3DCamera::frustumCullingEnabled() const
 {

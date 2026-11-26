@@ -560,14 +560,76 @@ static void setupCubeShadowCameras(const QSSGLayerRenderData &inData,
     */
 }
 
+bool RenderHelpers::anyAutoLodInstances(const QSSGSubsetRenderable &renderable)
+{
+    for (int lod = 0; lod < renderable.autoLodLevelCount; ++lod) {
+        if (renderable.autoLodInstanceCounts[lod] > 0)
+            return true;
+    }
+    return false;
+}
+
+// The instance buffer is expected in the binding after the vertex buffer, and the rows for
+// INSTANCE_INDEX, when the pipeline has them, in the one after that, see bindInstanceIndices().
+void RenderHelpers::rhiDrawAutoLodInstanced(QSSGRhiContext *rhiCtx,
+                                            QRhiCommandBuffer *cb,
+                                            QRhiCommandBuffer::VertexInput *vertexBuffers,
+                                            int vertexBufferCount,
+                                            QRhiBuffer *indexBuffer,
+                                            const QSSGSubsetRenderable &renderable)
+{
+    const auto indexFormat = renderable.subset.rhi.indexBuffer->indexFormat();
+    // bindInstanceIndices() bound the rows when the pipeline reads them, or the draw was skipped.
+    const bool usesInstanceIndex = vertexBufferCount > 2;
+    const int levelCount = renderable.autoLodLevelCount;
+    // The levels are one after the other in the buffer.
+    std::array<quint32, QSSGSubsetRenderable::MaxAutoLodLevels> firstInstance {};
+    for (int lod = 1; lod < levelCount; ++lod)
+        firstInstance[lod] = firstInstance[lod - 1] + quint32(renderable.autoLodInstanceCounts[lod - 1]);
+    // Opaque instances are drawn from the nearest level to the farthest, so that the depth test
+    // rejects more of what is behind them, and semi-transparent ones the other way around, which
+    // is closer to back to front. Depth sorted tables do not get the automatic level, see
+    // usesAutoInstanceLod().
+    const bool farthestFirst = renderable.renderableFlags.hasTransparency();
+    for (int i = 0; i < levelCount; ++i) {
+        const int lod = farthestFirst ? levelCount - 1 - i : i;
+        const int cnt = renderable.autoLodInstanceCounts[lod];
+        if (cnt == 0)
+            continue;
+        const quint32 offset = firstInstance[lod] * quint32(sizeof(QSSGRenderInstanceTableEntry));
+        vertexBuffers[1] = QRhiCommandBuffer::VertexInput(renderable.autoLodBuffer, offset);
+        if (usesInstanceIndex)
+            vertexBuffers[2] = QRhiCommandBuffer::VertexInput(renderable.autoLodInstanceIndexBuffer, firstInstance[lod] * quint32(sizeof(qint32)));
+        cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, indexFormat);
+        cb->drawIndexed(renderable.subset.lodCount(lod), cnt, renderable.subset.lodOffset(lod));
+        QSSGRHICTX_STAT(rhiCtx, drawIndexed(renderable.subset.lodCount(lod), cnt));
+    }
+}
+
+// Which instances a pass draws with the automatic per-instance LOD.
+enum class InstanceLevels {
+    // The levels of the instances, selected for the camera of the layer: the main render pass
+    // and the depth, normal and user passes that share its camera.
+    PerInstance,
+    // The whole instance buffer at the level of the model: the shadow map, reflection probe and
+    // motion vector passes.
+    ModelWide,
+};
+
 static int setupInstancing(QSSGSubsetRenderable *renderable, QSSGRhiGraphicsPipelineState *ps, QSSGRhiContext *rhiCtx,
                            const QSSGLayerRenderData &inData, const QVector3D &cameraDirection, const QVector3D &cameraPosition,
-                           const QSSGRhiShaderPipeline &shaders)
+                           InstanceLevels instanceLevels, const QSSGRhiShaderPipeline &shaders)
 {
     // TODO: non-static so it can be used from QSSGCustomMaterialSystem::rhiPrepareRenderable()?
+    // instancingLodMin/Max limit the instances to a range of distances in every pass. With the
+    // automatic per-instance LOD, the levels are then selected among the instances in the range.
     const bool instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, renderable, cameraDirection, cameraPosition,
                                                                    renderable->instancingLodMin, renderable->instancingLodMax,
                                                                    inData);
+
+    if (instancing && renderable->usesAutoLod && instanceLevels == InstanceLevels::PerInstance)
+        QSSGLayerRenderData::prepareAutoLodInstancing(rhiCtx, renderable, inData);
+
     int instanceBufferBinding = 0;
     if (instancing) {
         auto &ia = QSSGRhiInputAssemblerStatePrivate::get(*ps);
@@ -837,7 +899,8 @@ static void rhiPrepareResourcesForShadowMap(QSSGRhiContext *rhiCtx,
             auto &ia = QSSGRhiInputAssemblerStatePrivate::get(*ps);
             ia = subsetRenderable.subset.rhi.ia;
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                        InstanceLevels::ModelWide, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
 
@@ -1086,7 +1149,11 @@ void rhiPrepareRenderableImp(QSSGRhiContext *rhiCtx,
                 cameraDirection = QSSGRenderNode::getScalingCorrectDirection(camGlobalTranform);
                 cameraPosition = QSSGRenderNode::getGlobalPos(camGlobalTranform);
             }
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition, *shaderPipeline);
+            // Do not set up per-LOD distributions for altered-camera passes (reflection probes):
+            // they prepare all 6 faces before rendering any, so buffers would reflect only
+            // the last face's camera position. The render path falls back to the full buffer.
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition,
+                                                        alteredCamera ? InstanceLevels::ModelWide : InstanceLevels::PerInstance, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             bindings.addUniformBuffer(0, RENDERER_VISIBILITY_ALL, dcd.ubuf, 0, shaderPipeline->ub0Size());
@@ -1413,14 +1480,17 @@ void RenderHelpers::rhiPrepareRenderableForScreenMapPass(QSSGRhiContext *rhiCtx,
 // buffer, when the pipeline has that binding, see bakeVertexInputLocations(). The pipeline
 // decides, as the draw call has to match it. Returns false when it has the binding but there is
 // no buffer for it, as when the buffer could not be created: the draw call must then be skipped.
-bool RenderHelpers::bindInstanceIndices(QRhiGraphicsPipeline *ps, const QSSGSubsetRenderable &renderable,
+// instanceIndexBuffer is that of the renderable, or its autoLodInstanceIndexBuffer when it is
+// drawn level by level, which rhiDrawAutoLodInstanced() binds from the first instance of each
+// level.
+bool RenderHelpers::bindInstanceIndices(QRhiGraphicsPipeline *ps, QRhiBuffer *instanceIndexBuffer,
                                         QRhiCommandBuffer::VertexInput *vertexBuffers, int *vertexBufferCount)
 {
     if (ps->vertexInputLayout().bindingCount() < 3)
         return true;
-    if (!renderable.instanceIndexBuffer)
+    if (!instanceIndexBuffer)
         return false;
-    vertexBuffers[2] = QRhiCommandBuffer::VertexInput(renderable.instanceIndexBuffer, 0);
+    vertexBuffers[2] = QRhiCommandBuffer::VertexInput(instanceIndexBuffer, 0);
     *vertexBufferCount = 3;
     return true;
 }
@@ -1482,13 +1552,25 @@ void RenderHelpers::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
                 return;
             vertexBuffers[1] = QRhiCommandBuffer::VertexInput(subsetRenderable.instanceBuffer, 0);
             vertexBufferCount = 2;
-            if (!bindInstanceIndices(ps, subsetRenderable, vertexBuffers, &vertexBufferCount))
+            if (!bindInstanceIndices(ps, (subsetRenderable.usesAutoLod && indexBuffer && cubeFace == QSSGRenderTextureCubeFaceNone)
+                                             ? subsetRenderable.autoLodInstanceIndexBuffer : subsetRenderable.instanceIndexBuffer,
+                                     vertexBuffers, &vertexBufferCount))
                 return;
         }
+
+        // The faces of a reflection cube map draw the full instance buffer at the original level
+        // instead of the instances grouped by level: they are all prepared before any is
+        // rendered, so the levels would only fit the camera of the last face.
+        const bool autoLod = subsetRenderable.usesAutoLod && indexBuffer && cubeFace == QSSGRenderTextureCubeFaceNone;
+        if (autoLod && !RenderHelpers::anyAutoLodInstances(subsetRenderable))
+            return;
+
         Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);
         if (state.flags.testFlag(QSSGRhiGraphicsPipelineState::Flag::UsesStencilRef))
             cb->setStencilRef(state.stencilRef);
-        if (indexBuffer) {
+        if (autoLod) {
+            RenderHelpers::rhiDrawAutoLodInstanced(rhiCtx, cb, vertexBuffers, vertexBufferCount, indexBuffer, subsetRenderable);
+        } else if (indexBuffer) {
             cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, subsetRenderable.subset.rhi.indexBuffer->indexFormat());
             cb->drawIndexed(subsetRenderable.subset.lodCount(subsetRenderable.subsetLevelOfDetail), instances, subsetRenderable.subset.lodOffset(subsetRenderable.subsetLevelOfDetail));
             QSSGRHICTX_STAT(rhiCtx, drawIndexed(subsetRenderable.subset.lodCount(subsetRenderable.subsetLevelOfDetail), instances));
@@ -1611,6 +1693,8 @@ void RenderHelpers::rhiRenderShadowMap(QSSGRhiContext *rhiCtx,
                     needsSetViewport = false;
                 }
 
+                // With the automatic per-instance LOD, the shadow maps are drawn with the full
+                // instance buffer at the original level (subsetLevelOfDetail is 0).
                 QRhiCommandBuffer::VertexInput vertexBuffers[3];
                 int vertexBufferCount = 1;
                 vertexBuffers[0] = QRhiCommandBuffer::VertexInput(vertexBuffer, 0);
@@ -1619,7 +1703,8 @@ void RenderHelpers::rhiRenderShadowMap(QSSGRhiContext *rhiCtx,
                     instances = renderable->modelContext.model.instanceCount();
                     vertexBuffers[1] = QRhiCommandBuffer::VertexInput(renderable->instanceBuffer, 0);
                     vertexBufferCount = 2;
-                    if (!bindInstanceIndices(renderable->rhiRenderData.shadowPass.pipeline, *renderable, vertexBuffers, &vertexBufferCount))
+                    if (!bindInstanceIndices(renderable->rhiRenderData.shadowPass.pipeline, renderable->instanceIndexBuffer,
+                                             vertexBuffers, &vertexBufferCount))
                         continue;
                 }
                 if (indexBuffer) {
@@ -2570,7 +2655,8 @@ bool RenderHelpers::rhiPrepareDepthPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                        InstanceLevels::PerInstance, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -2722,11 +2808,15 @@ void RenderHelpers::rhiRenderDepthPass(QSSGRhiContext *rhiCtx,
                     instances = subsetRenderable->modelContext.model.instanceCount();
                     vertexBuffers[1] = QRhiCommandBuffer::VertexInput(subsetRenderable->instanceBuffer, 0);
                     vertexBufferCount = 2;
-                    if (!bindInstanceIndices(ps, *subsetRenderable, vertexBuffers, &vertexBufferCount))
+                    if (!bindInstanceIndices(ps, (subsetRenderable->usesAutoLod && indexBuffer)
+                                                     ? subsetRenderable->autoLodInstanceIndexBuffer : subsetRenderable->instanceIndexBuffer,
+                                             vertexBuffers, &vertexBufferCount))
                         continue;
                 }
 
-                if (indexBuffer) {
+                if (subsetRenderable->usesAutoLod && indexBuffer) {
+                    RenderHelpers::rhiDrawAutoLodInstanced(rhiCtx, cb, vertexBuffers, vertexBufferCount, indexBuffer, *subsetRenderable);
+                } else if (indexBuffer) {
                     cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, subsetRenderable->subset.rhi.indexBuffer->indexFormat());
                     cb->drawIndexed(subsetRenderable->subset.lodCount(subsetRenderable->subsetLevelOfDetail), instances, subsetRenderable->subset.lodOffset(subsetRenderable->subsetLevelOfDetail));
                     QSSGRHICTX_STAT(rhiCtx, drawIndexed(subsetRenderable->subset.lodCount(subsetRenderable->subsetLevelOfDetail), instances));
@@ -2859,7 +2949,8 @@ bool RenderHelpers::rhiPrepareNormalPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                        InstanceLevels::PerInstance, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -2996,11 +3087,15 @@ void RenderHelpers::rhiRenderNormalPass(QSSGRhiContext *rhiCtx,
                 instances = subsetRenderable->modelContext.model.instanceCount();
                 vertexBuffers[1] = QRhiCommandBuffer::VertexInput(subsetRenderable->instanceBuffer, 0);
                 vertexBufferCount = 2;
-                if (!bindInstanceIndices(graphicsPipeline, *subsetRenderable, vertexBuffers, &vertexBufferCount))
+                if (!bindInstanceIndices(graphicsPipeline, (subsetRenderable->usesAutoLod && indexBuffer)
+                                                           ? subsetRenderable->autoLodInstanceIndexBuffer : subsetRenderable->instanceIndexBuffer,
+                                         vertexBuffers, &vertexBufferCount))
                     continue;
             }
 
-            if (indexBuffer) {
+            if (subsetRenderable->usesAutoLod && indexBuffer) {
+                RenderHelpers::rhiDrawAutoLodInstanced(rhiCtx, cb, vertexBuffers, vertexBufferCount, indexBuffer, *subsetRenderable);
+            } else if (indexBuffer) {
                 cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, subsetRenderable->subset.rhi.indexBuffer->indexFormat());
                 cb->drawIndexed(subsetRenderable->subset.lodCount(subsetRenderable->subsetLevelOfDetail), instances, subsetRenderable->subset.lodOffset(subsetRenderable->subsetLevelOfDetail));
                 QSSGRHICTX_STAT(rhiCtx, drawIndexed(subsetRenderable->subset.lodCount(subsetRenderable->subsetLevelOfDetail), instances));
@@ -3128,7 +3223,8 @@ qsizetype RenderHelpers::rhiPrepareOverrideMaterialUserPass(QSSGRhiContext *rhiC
         ia = subsetRenderable.subset.rhi.ia;
 
         const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-        int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+        int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                    InstanceLevels::PerInstance, *shaderPipeline);
         QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
         QSSGRhiShaderResourceBindingList bindings;
@@ -3358,7 +3454,8 @@ qsizetype RenderHelpers::rhiPrepareOriginalMaterialUserPass(QSSGRhiContext *rhiC
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                        InstanceLevels::PerInstance, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -3712,7 +3809,8 @@ qsizetype RenderHelpers::rhiPrepareAugmentedUserPass(QSSGRhiContext *rhiCtx,
             ia = subsetRenderable.subset.rhi.ia;
 
             const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
-            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position, *shaderPipeline);
+            int instanceBufferBinding = setupInstancing(&subsetRenderable, &ps, rhiCtx, inData, cameraDatas[0].direction, cameraDatas[0].position,
+                                                        InstanceLevels::PerInstance, *shaderPipeline);
             QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
 
             QSSGRhiShaderResourceBindingList bindings;
@@ -4243,7 +4341,11 @@ void RenderHelpers::rhiPrepareMotionVectorRenderable(QSSGRhiContext *rhiCtx,
     const QSSGRenderCameraDataList &cameraDatas(*inData.renderedCameraData);
     QVector3D cameraDirection = cameraDatas[0].direction;
     QVector3D cameraPosition = cameraDatas[0].position;
-    int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition, *shaderPipeline);
+    // The motion vector shader reads the previous transform of an instance by its index in the
+    // instance table, which the instances grouped by level of the automatic LOD do not keep.
+    // Like for the shadow maps, draw the whole table at the original level instead.
+    int instanceBufferBinding = setupInstancing(&subsetRenderable, ps, rhiCtx, inData, cameraDirection, cameraPosition,
+                                                InstanceLevels::ModelWide, *shaderPipeline);
     QSSGRhiHelpers::bakeVertexInputLocations(&ia, *shaderPipeline, instanceBufferBinding);
     QSSGRhiGraphicsPipelineStatePrivate::setShaderPipeline(*ps, shaderPipeline.get());
 
@@ -4331,7 +4433,7 @@ void RenderHelpers::rhiRenderMotionVector(QSSGRhiContext *rhiCtx,
                     return;
                 vertexBuffers[1] = QRhiCommandBuffer::VertexInput(subsetRenderable.instanceBuffer, 0);
                 vertexBufferCount = 2;
-                if (!bindInstanceIndices(ps, subsetRenderable, vertexBuffers, &vertexBufferCount))
+                if (!bindInstanceIndices(ps, subsetRenderable.instanceIndexBuffer, vertexBuffers, &vertexBufferCount))
                     return;
             }
             Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);

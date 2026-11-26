@@ -36,6 +36,18 @@ class QSSGRhiShaderPipeline;
 namespace RenderHelpers
 {
 
+// Whether any instance is left to draw with the automatic per-instance LOD.
+bool anyAutoLodInstances(const QSSGSubsetRenderable &renderable);
+
+// Draws each level of the automatic per-instance LOD, see
+// QSSGLayerRenderData::prepareAutoLodInstancing().
+void rhiDrawAutoLodInstanced(QSSGRhiContext *rhiCtx,
+                             QRhiCommandBuffer *cb,
+                             QRhiCommandBuffer::VertexInput *vertexBuffers,
+                             int vertexBufferCount,
+                             QRhiBuffer *indexBuffer,
+                             const QSSGSubsetRenderable &renderable);
+
 void rhiRenderShadowMap(QSSGRhiContext *rhiCtx,
                         QSSGPassKey passKey,
                         QSSGRhiGraphicsPipelineState &ps,
@@ -194,7 +206,7 @@ Q_QUICK3DRUNTIMERENDER_EXPORT void rhiRenderRenderable(QSSGRhiContext *rhiCtx,
                                                        QSSGRenderTextureCubeFace cubeFace = QSSGRenderTextureCubeFaceNone,
                                                        qsizetype userPassIndex = -1);
 
-[[nodiscard]] bool bindInstanceIndices(QRhiGraphicsPipeline *ps, const QSSGSubsetRenderable &renderable,
+[[nodiscard]] bool bindInstanceIndices(QRhiGraphicsPipeline *ps, QRhiBuffer *instanceIndexBuffer,
                                        QRhiCommandBuffer::VertexInput *vertexBuffers, int *vertexBufferCount);
 
 bool rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,

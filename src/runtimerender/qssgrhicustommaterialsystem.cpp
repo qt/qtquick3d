@@ -263,11 +263,16 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
         if (blendParticles)
             QSSGParticleRenderer::prepareParticlesForModel(*shaderPipeline, rhiCtx, bindings, &renderable.modelContext.model);
         bool instancing = false;
+        // instancingLodMin/Max limit the instances to a range of distances in every pass. With the
+        // automatic per-instance LOD, the levels are then selected among the instances in the range.
         if (!alteredCamera) {
             const QSSGRenderCameraDataList &cameraDatas(*layerData.renderedCameraData);
             instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, cameraDatas[0].direction, cameraDatas[0].position,
                                                                 renderable.instancingLodMin, renderable.instancingLodMax, layerData);
+            if (instancing && renderable.usesAutoLod)
+                QSSGLayerRenderData::prepareAutoLodInstancing(rhiCtx, &renderable, layerData);
         } else {
+            // Reflection probes draw the whole table at the original level, see rhiRenderRenderable().
             const auto &altCamTransform = layerData.getGlobalTransform(*alteredCamera);
             instancing = QSSGLayerRenderData::prepareInstancing(rhiCtx, &renderable, QSSGRenderNode::getScalingCorrectDirection(altCamTransform), QSSGRenderNode::getGlobalPos(altCamTransform),
                                                                 renderable.instancingLodMin, renderable.instancingLodMax, layerData);
@@ -749,6 +754,12 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
     if (!ps || !srb)
         return;
 
+    // As in RenderHelpers::rhiRenderRenderable(), reflection cube map faces draw the full
+    // instance buffer at the original level.
+    const bool autoLod = renderable.usesAutoLod && renderable.subset.rhi.indexBuffer && cubeFace == QSSGRenderTextureCubeFaceNone;
+    if (autoLod && !RenderHelpers::anyAutoLodInstances(renderable))
+        return;
+
     Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DRenderCall);
     QRhiBuffer *vertexBuffer = renderable.subset.rhi.vertexBuffer->buffer();
     QRhiBuffer *indexBuffer = renderable.subset.rhi.indexBuffer ? renderable.subset.rhi.indexBuffer->buffer() : nullptr;
@@ -770,10 +781,13 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
         instances = renderable.modelContext.model.instanceCount();
         vertexBuffers[1] = QRhiCommandBuffer::VertexInput(renderable.instanceBuffer, 0);
         vertexBufferCount = 2;
-        if (!RenderHelpers::bindInstanceIndices(ps, renderable, vertexBuffers, &vertexBufferCount))
+        if (!RenderHelpers::bindInstanceIndices(ps, autoLod ? renderable.autoLodInstanceIndexBuffer : renderable.instanceIndexBuffer,
+                                                vertexBuffers, &vertexBufferCount))
             return;
     }
-    if (indexBuffer) {
+    if (autoLod) {
+        RenderHelpers::rhiDrawAutoLodInstanced(rhiCtx, cb, vertexBuffers, vertexBufferCount, indexBuffer, renderable);
+    } else if (indexBuffer) {
         cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, renderable.subset.rhi.indexBuffer->indexFormat());
         cb->drawIndexed(renderable.subset.lodCount(renderable.subsetLevelOfDetail), instances, renderable.subset.lodOffset(renderable.subsetLevelOfDetail));
         QSSGRHICTX_STAT(rhiCtx, drawIndexed(renderable.subset.lodCount(renderable.subsetLevelOfDetail), instances));

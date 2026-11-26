@@ -520,8 +520,15 @@ QQuick3DBakedLightmap *QQuick3DModel::bakedLightmap() const
     \default -1.0
 
     Defines the minimum distance from the camera at which an instance of this
-    model is shown, in world space. Instances closer than this are not drawn.
-    A negative value, the default, sets no minimum.
+    model is shown, in world space. Instances closer than this are not drawn,
+    in any pass. A negative value, the default, sets no minimum.
+
+    When the geometry has levels of detail, the level of each instance in the
+    range is still selected automatically, except in the cases listed in
+    \l {instanced-lod}{Instanced models}, such as when \l instancingLodFactor is
+    set or the instance table is \l {Instancing::depthSortingEnabled}{depth sorted}.
+
+    \sa instancingLodMax, instancingLodFactor, {instanced-lod}{Instanced models}
 */
 float QQuick3DModel::instancingLodMin() const
 {
@@ -535,7 +542,14 @@ float QQuick3DModel::instancingLodMin() const
 
     Defines the maximum distance from the camera at which an instance of this
     model is shown, in world space. Instances at this distance or farther are
-    not drawn. A negative value, the default, sets no maximum.
+    not drawn, in any pass. A negative value, the default, sets no maximum.
+
+    When the geometry has levels of detail, the level of each instance in the
+    range is still selected automatically, except in the cases listed in
+    \l {instanced-lod}{Instanced models}, such as when \l instancingLodFactor is
+    set or the instance table is \l {Instancing::depthSortingEnabled}{depth sorted}.
+
+    \sa instancingLodMin, instancingLodFactor, {instanced-lod}{Instanced models}
 */
 float QQuick3DModel::instancingLodMax() const
 {
@@ -1140,26 +1154,31 @@ void QQuick3DModel::setInstancingLodMax(float maxDistance)
 /*!
     \qmlproperty real Model::instancingLodFactor
     \since 6.12
-    \default 0.0
+    \default -1.0
 
     This property allows manual determination of the level of detail (LOD) for
-    specific levels of instanced models.
+    all instances of an instanced model.
 
-    In situations where a scene contains multiple LOD levels for large instance
-    tables, it is necessary to manually select the most appropriate detail level.
-    This is required because automatic LOD management cannot correctly calculate
-    the detail for individual instances, as their transformation data only becomes
-    available during the GPU rendering stage.
+    When the geometry has levels of detail, an instanced model gets the level
+    of each instance selected automatically, unless its instance table is
+    \l {Instancing::depthSortingEnabled}{depth sorted}. Setting a value of \c 0.0
+    or more turns that off and uses the same level for all instances instead.
+    The closer the value is to \c 1.0, the less geometry will be rendered for
+    the model: \c 0.0 is the original geometry and \c 1.0, or more, the coarsest
+    level of detail. A negative value, the default, is automatic, and gives the
+    original geometry where the level cannot be selected for each instance, as
+    for a depth sorted table.
 
-    To reduce geometry overhead at specific LOD levels, you can manually specify
-    \c instancingLodFactor. The closer the value is to \c 1.0, the less geometry
-    will be rendered for the object. A value of \c 0.0 means the entire geometry
-    will be offloaded/rendered at full detail.
+    Several models that share an instance table can use \l instancingLodMin and
+    \l instancingLodMax to draw different parts of it, each with its own
+    instancingLodFactor or with the automatic level. instancingLodMin and
+    instancingLodMax do not turn the automatic selection off on their own.
 
-    \note This property is specifically used to override automatic LOD calculation
-    when the proximity of individual instances to the camera is not predetermined.
+    Like the automatic selection, this has no effect when \l levelOfDetailBias, or
+    \l {Camera::levelOfDetailBias}{Camera.levelOfDetailBias}, is \c 0.0: the instances then
+    use the original geometry.
 
-    \sa levelOfDetailBias
+    \sa levelOfDetailBias, instancingLodMin, instancingLodMax, {instanced-lod}{Instanced models}
 */
 
 float QQuick3DModel::instancingLodFactor() const
@@ -1198,7 +1217,13 @@ void QQuick3DModel::setInstancingLodFactor(float newInstancingLodFactor)
     \note This property will only have an effect when the Model's geometry contains
     levels of detail.
 
-    \sa Camera::levelOfDetailBias
+    For an instanced Model, the level of detail is selected for each instance
+    by its own distance from the camera, except in the cases listed in
+    \l {instanced-lod}{Instanced models}, such as when \l instancingLodFactor is
+    set or the instance table is \l {Instancing::depthSortingEnabled}{depth sorted}.
+    All the instances then use the level given by \l instancingLodFactor.
+
+    \sa Camera::levelOfDetailBias, instancingLodFactor, {instanced-lod}{Instanced models}
 */
 
 float QQuick3DModel::levelOfDetailBias() const

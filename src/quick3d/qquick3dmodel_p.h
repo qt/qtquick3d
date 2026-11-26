@@ -258,7 +258,7 @@ private:
     QQuick3DSkin *m_skin = nullptr;
     float m_instancingLodMin = -1;
     float m_instancingLodMax = -1;
-    float m_instancingLodFactor = 0.0f;
+    float m_instancingLodFactor = -1.0f;
     float m_levelOfDetailBias = 1.0f;
     float m_texelsPerUnit = 0.0f;
     bool m_motionVectorEnabled = true;

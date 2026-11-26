@@ -1349,9 +1349,14 @@ void QSSGRhiContextPrivate::releaseCachedResources()
         if (instanceData.owned)
             delete instanceData.buffer;
         delete instanceData.instanceIndexBuffer;
+        for (const auto &subsetLod : std::as_const(instanceData.subsetLodData)) {
+            delete subsetLod.buffer;
+            delete subsetLod.instanceIndexBuffer;
+        }
     }
 
     m_instanceBuffersPerModel.clear();
+    m_autoLodLevelOfInstance = {};
 }
 
 QRhiShaderResourceBindings *QSSGRhiContextPrivate::srb(const QSSGRhiShaderResourceBindingList &bindings)
@@ -1534,6 +1539,39 @@ void QSSGRhiContextPrivate::cleanupDrawCallData(const QSSGRenderModel *model)
     }
 }
 
+template<typename Predicate>
+static void releaseAutoLodDataIf(QHash<const QSSGRenderModel *, QSSGRhiInstanceBufferData> &instanceBuffersPerModel,
+                                 Predicate release)
+{
+    using SubsetLodIterator = QHash<QSSGRhiInstanceBufferData::SubsetLodKey, QSSGRhiInstanceBufferData::SubsetLodData>::iterator;
+    for (auto &instanceData : instanceBuffersPerModel) {
+        instanceData.subsetLodData.removeIf([&release](SubsetLodIterator it) {
+            if (!release(it.key(), it.value()))
+                return false;
+            // Not drawn in this frame, and QRhi keeps the native buffers of the frames in flight.
+            delete it->buffer;
+            delete it->instanceIndexBuffer;
+            return true;
+        });
+    }
+}
+
+void QSSGRhiContextPrivate::releaseUnusedAutoLodData(const QSSGRenderLayer *layer, quint32 frame)
+{
+    releaseAutoLodDataIf(m_instanceBuffersPerModel, [layer, frame](const QSSGRhiInstanceBufferData::SubsetLodKey &key,
+                                                              const QSSGRhiInstanceBufferData::SubsetLodData &data) {
+        return key.second == layer && data.lastUsedFrame != frame;
+    });
+}
+
+void QSSGRhiContextPrivate::releaseAutoLodData(const QSSGRenderLayer *layer)
+{
+    releaseAutoLodDataIf(m_instanceBuffersPerModel, [layer](const QSSGRhiInstanceBufferData::SubsetLodKey &key,
+                                                       const QSSGRhiInstanceBufferData::SubsetLodData &) {
+        return key.second == layer;
+    });
+}
+
 void QSSGRhiContextPrivate::cleanupDrawCallDataForResource(const void *resource)
 {
     // Find all QSSGRhiUniformBufferSet that were keyed on resource (typically
@@ -1662,6 +1700,10 @@ void QSSGRhiContextPrivate::releaseInstanceBuffer(QSSGRenderInstanceTable *insta
     for (auto &instanceData : m_instanceBuffersPerModel) {
         if (instanceData.table == instanceTable)
             instanceData.table = nullptr;
+        for (auto &subsetLod : instanceData.subsetLodData) {
+            if (subsetLod.table == instanceTable)
+                subsetLod.table = nullptr;
+        }
     }
 }
 
@@ -1688,15 +1730,21 @@ void QSSGRhiContextPrivate::releaseModelInstanceCopy(const QSSGRenderModel *mode
     // Rebuilt from the table if the model needs a copy again.
     instanceData.tableGeneration = -1;
     instanceData.sorting = false;
+    ++instanceData.generation;
 }
 
 void QSSGRhiContextPrivate::releaseModelInstanceData(const QSSGRenderModel *model)
 {
+    // Also releases the per-subset buffers of the automatic per-instance LOD.
     auto it = m_instanceBuffersPerModel.constFind(model);
     if (it != m_instanceBuffersPerModel.constEnd()) {
         if (it->owned)
             delete it->buffer;
         delete it->instanceIndexBuffer;
+        for (const auto &subsetLod : std::as_const(it->subsetLodData)) {
+            delete subsetLod.buffer;
+            delete subsetLod.instanceIndexBuffer;
+        }
         m_instanceBuffersPerModel.erase(it);
     }
 }
