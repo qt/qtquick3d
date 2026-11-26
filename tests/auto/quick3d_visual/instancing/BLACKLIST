@@ -55,3 +55,6 @@ android
 android
 [depthSortingTableSwitch]
 android
+# lodRangeChanged draws the same culled instances as lodRangeUnset.
+[lodRangeChanged]
+android

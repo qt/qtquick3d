@@ -28,7 +28,9 @@ private slots:
     void lodMovedModel();
     void lodTableSwitch();
     void lodRelease();
+    void lodRangeUnset_data();
     void lodRangeUnset();
+    void lodRangeChanged();
     void depthSortingTransformed();
     void depthSortingTurnedModel();
     void depthSortingTableSwitch();
@@ -223,13 +225,24 @@ void tst_Instancing::lodRelease()
 }
 
 // A model that stops using instancingLodMin/Max draws the whole table again, and only the
-// instances in the range when the same range is set again while nothing moved.
+// instances in the range when the same range is set again while nothing moved. Also with a
+// depth sorted table, where the model keeps a copy of its own.
+void tst_Instancing::lodRangeUnset_data()
+{
+    QTest::addColumn<bool>("depthSorting");
+    QTest::newRow("table") << false;
+    QTest::newRow("depth-sorted") << true;
+}
+
 void tst_Instancing::lodRangeUnset()
 {
+    QFETCH(bool, depthSorting);
+
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.resize(QSize(400, 400));
-    view.setInitialProperties({ { QLatin1String("lodMin"), 0.0 }, { QLatin1String("lodMax"), 750.0 } });
+    view.setInitialProperties({ { QLatin1String("lodMin"), 0.0 }, { QLatin1String("lodMax"), 750.0 },
+                                { QLatin1String("depthSorting"), depthSorting } });
     view.setSource(testFileUrl(QLatin1String("lodinstancing.qml")));
     QCOMPARE(view.status(), QQuickView::Ready);
     view.show();
@@ -265,6 +278,39 @@ void tst_Instancing::lodRangeUnset()
     QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
     QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
     QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
+}
+
+// A range that changes while the camera and the model stand still is applied again.
+void tst_Instancing::lodRangeChanged()
+{
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.resize(QSize(400, 400));
+    view.setInitialProperties({ { QLatin1String("lodMin"), 0.0 }, { QLatin1String("lodMax"), 750.0 } });
+    view.setSource(testFileUrl(QLatin1String("lodinstancing.qml")));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::black, FUZZ));
+
+    QVERIFY(view.rootObject()->setProperty("lodMax", 100000.0));
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::white, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::white, FUZZ));
+
+    QVERIFY(view.rootObject()->setProperty("lodMin", 1000.0));
+    result = grab(&view);
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, NearPos, 0.5, Qt::black, FUZZ));
+    QVERIFY(comparePixelNormPos(result, MidPos, 0.5, Qt::black, FUZZ));
+    QVERIFY(comparePixelNormPos(result, FarPos, 0.5, Qt::white, FUZZ));
 }
 
 // Loads fileName into view and shows it.

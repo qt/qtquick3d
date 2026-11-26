@@ -3392,7 +3392,14 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
             || sortingChanged
             || ((cameraDirectionChanged || transformChanged) && table->isDepthSortingEnabled());
     bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
-    bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged || transformChanged) && usesLod;
+    // The culled data also changes when the range itself does. Only the copy of a model holds
+    // culled data: the models that share a table can each leave the range unset with a
+    // different negative value, and must not upload the table again for each other.
+    bool rangeChanged = perModel && (instanceData.lodMin != minThreshold || instanceData.lodMax != maxThreshold);
+    bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged || transformChanged || rangeChanged) && usesLod;
+    // A depth sorted copy of the model holds only the culled instances when the range is removed.
+    if (rangeChanged && !usesLod)
+        updateInstanceBuffer = true;
     // A range set again after it was unset, which dropped the count, while the copy kept the
     // instances it was culled with.
     if (usesLod && modelContext.model.instanceLodCount < 0)
@@ -3473,6 +3480,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         instanceData.cameraPosition = cameraPosition;
         instanceData.globalInstanceTransform = globalInstanceTransform;
         instanceData.localInstanceTranslation = localInstanceTranslation;
+        instanceData.lodMin = minThreshold;
+        instanceData.lodMax = maxThreshold;
     }
     instanceBuffer = instanceData.buffer;
     return instanceBuffer;

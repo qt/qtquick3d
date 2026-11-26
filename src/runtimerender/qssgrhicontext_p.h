@@ -859,7 +859,9 @@ struct QSSGRhiInstanceBufferData
     // culled and sorted with, see instanceWorldPosition() in qssglayerrenderdata.cpp.
     QMatrix4x4 globalInstanceTransform;
     QVector3D localInstanceTranslation;
-    QByteArray lodData;
+    QByteArray lodData; // the instances in the range of lodMin/lodMax, see prepareInstancing()
+    float lodMin = -1.0f;
+    float lodMax = -1.0f;
     const QSSGRenderInstanceTable *table = nullptr;
     int serial = -1;
     bool owned = true;
