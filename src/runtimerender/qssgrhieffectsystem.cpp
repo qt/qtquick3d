@@ -32,6 +32,7 @@ struct QSSGRhiEffectTexture
 
     QSSGRhiSamplerDescription desc;
     QSSGAllocateBufferFlags flags;
+    quint32 lastUsedFrame = 0;
 
     ~QSSGRhiEffectTexture()
     {
@@ -82,20 +83,33 @@ QSSGRhiEffectTexture *QSSGRhiEffectSystem::getTexture(const QByteArray &bufferNa
     QSSGRhiEffectTexture *result = findTexture(bufferName);
     const bool gotMatch = result != nullptr;
 
-    // If not found, look for an unused texture
+    // If not found, look for an unused texture. Prefer one that already has
+    // the right size and format. Failing that, pick one that has not been
+    // used in this frame, so that it can be rebuilt in place. Unused textures
+    // that were used earlier in this frame (e.g. the output of a previous
+    // effect) are still referenced by the commands recorded for the frame, so
+    // rather than rebuilding those, add a new texture to the pool. This way
+    // the pool settles after a frame or two (for Effects with Buffers with
+    // sizeMultipliers on them, or ones that use different formats), the
+    // QRhiTexture objects stay the same, and rebuilds only happen when the
+    // output size changes.
+    const quint32 currentFrame = m_sgContext->renderer()->frameCount();
     if (!result) {
-        // ### This could be enhanced to try to find a texture with the right
-        // size/format/flags first. It is not essential because the texture will be
-        // recreated below if the size or format does not match, but it would
-        // be more optimal (for Effects with Buffers with sizeMultipliers on
-        // them, or ones that use different formats) to look for a matching
-        // size/format too instead of picking the first unused texture.
-        auto findUnused = [](const QSSGRhiEffectTexture *rt){ return rt->name.isEmpty(); };
-        const auto found = std::find_if(m_textures.cbegin(), m_textures.cend(), findUnused);
-        if (found != m_textures.cend()) {
-            result = *found;
-            result->desc = {};
+        QSSGRhiEffectTexture *notUsedInFrame = nullptr;
+        for (QSSGRhiEffectTexture *t : std::as_const(m_textures)) {
+            if (!t->name.isEmpty())
+                continue;
+            if (t->texture->pixelSize() == size && t->texture->format() == format) {
+                result = t;
+                break;
+            }
+            if (!notUsedInFrame && t->lastUsedFrame != currentFrame)
+                notUsedInFrame = t;
         }
+        if (!result)
+            result = notUsedInFrame;
+        if (result)
+            result->desc = {};
     }
 
     if (!result) {
@@ -112,6 +126,21 @@ QSSGRhiEffectTexture *QSSGRhiEffectSystem::getTexture(const QByteArray &bufferNa
     if (isFinalOutput) // play nice with progressive/temporal AA
         flags |= QRhiTexture::UsedAsTransferSource;
 
+    if (needsRebuild && result->lastUsedFrame == currentFrame) {
+        // The texture may be referenced by commands already recorded for this
+        // frame. Calling create() on it again would release its native
+        // resources right away (e.g. the SRV with D3D11, where the commands
+        // are only executed in endFrame()). Replace the objects instead, and
+        // let the old ones go away when the frame is submitted.
+        m_pendingClears.remove(result->renderTarget);
+        result->renderTarget->deleteLater();
+        result->renderTarget = nullptr;
+        result->renderPassDescriptor->deleteLater();
+        result->renderPassDescriptor = nullptr;
+        result->texture->deleteLater();
+        result->texture = nullptr;
+    }
+
     if (!result->texture) {
         if (viewCount >= 2)
             result->texture = rhi->newTextureArray(format, viewCount, size, 1, flags);
@@ -125,7 +154,8 @@ QSSGRhiEffectTexture *QSSGRhiEffectSystem::getTexture(const QByteArray &bufferNa
         result->texture->create();
     }
 
-    if (!result->renderTarget) {
+    const bool newRenderTarget = !result->renderTarget;
+    if (newRenderTarget) {
         QRhiColorAttachment colorAttachment(result->texture);
         colorAttachment.setMultiViewCount(viewCount);
         QRhiTextureRenderTargetDescription desc(colorAttachment);
@@ -144,7 +174,7 @@ QSSGRhiEffectTexture *QSSGRhiEffectSystem::getTexture(const QByteArray &bufferNa
         m_pendingClears.insert(result->renderTarget);
     }
 
-    if (!gotMatch) {
+    if (!gotMatch || newRenderTarget) {
         QByteArray rtName = inEffect->debugObjectName.toLatin1();
         rtName += QByteArrayLiteral(" effect pass ");
         rtName += bufferName;
@@ -152,6 +182,7 @@ QSSGRhiEffectTexture *QSSGRhiEffectSystem::getTexture(const QByteArray &bufferNa
     }
 
     result->name = bufferName;
+    result->lastUsedFrame = currentFrame;
     return result;
 }
 
