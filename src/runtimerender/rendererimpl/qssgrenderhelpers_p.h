@@ -194,6 +194,9 @@ Q_QUICK3DRUNTIMERENDER_EXPORT void rhiRenderRenderable(QSSGRhiContext *rhiCtx,
                                                        QSSGRenderTextureCubeFace cubeFace = QSSGRenderTextureCubeFaceNone,
                                                        qsizetype userPassIndex = -1);
 
+[[nodiscard]] bool bindInstanceIndices(QRhiGraphicsPipeline *ps, const QSSGSubsetRenderable &renderable,
+                                       QRhiCommandBuffer::VertexInput *vertexBuffers, int *vertexBufferCount);
+
 bool rhiPrepareDepthTexture(QSSGRhiContext *rhiCtx,
                             const QSize &size,
                             QSSGRhiRenderableTexture *renderableTex,

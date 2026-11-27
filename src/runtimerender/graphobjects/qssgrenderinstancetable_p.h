@@ -41,14 +41,14 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderInstanceTable : public QSSGRender
     int count() const { return instanceCount; }
     qsizetype dataSize() const { return table.size(); }
     const void *constData() const { return table.constData(); }
-    void setData(const QByteArray &data, int count, int stride) { table = data; instanceCount = count; instanceStride = stride; ++instanceSerial; }
+    void setData(const QByteArray &data, int count, int stride) { table = data; instanceCount = count; instanceStride = stride; ++instanceGeneration; }
     void setInstanceCountOverride(int count) { instanceCount = count; }
-    int serial() const { return instanceSerial; }
+    int generation() const { return instanceGeneration; }
     int stride() const { return instanceStride; }
     bool hasTransparency() { return transparency; }
     void setHasTransparency( bool t) { transparency = t; }
     void setDepthSorting(bool enable) { depthSorting = enable; }
-    bool isDepthSortingEnabled() { return depthSorting; }
+    bool isDepthSortingEnabled() const { return depthSorting; }
     QMatrix4x4 getTransform(int index) const;
     void setShadowBoundsMinimum(const QVector3D &value) { shadowBoundsMinimum = value; }
     void setShadowBoundsMaximum(const QVector3D &value) { shadowBoundsMaximum = value; }
@@ -57,7 +57,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderInstanceTable : public QSSGRender
 
 private:
     int instanceCount = 0;
-    int instanceSerial = 0;
+    int instanceGeneration = 0;
     int instanceStride = 0;
     bool transparency = false;
     bool depthSorting = false;

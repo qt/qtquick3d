@@ -296,6 +296,10 @@ void QSSGCustomMaterialSystem::rhiPrepareRenderable(QSSGRhiGraphicsPipelineState
                       std::back_inserter(bindings));
             bindings.append({ stride, QRhiVertexInputBinding::PerInstance });
             instanceBufferBinding = bindings.size() - 1;
+            const bool usesInstanceIndex = shaderPipeline->instanceBufferLocations().index >= 0;
+            Q_ASSERT(!usesInstanceIndex || instanceBufferBinding == 1); // see bindInstanceIndices()
+            if (usesInstanceIndex)
+                bindings.append({ quint32(sizeof(qint32)), QRhiVertexInputBinding::PerInstance });
             ia.inputLayout.setBindings(bindings.cbegin(), bindings.cend());
         }
 
@@ -758,7 +762,7 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
         *needsSetViewport = false;
     }
 
-    QRhiCommandBuffer::VertexInput vertexBuffers[2];
+    QRhiCommandBuffer::VertexInput vertexBuffers[3];
     int vertexBufferCount = 1;
     vertexBuffers[0] = QRhiCommandBuffer::VertexInput(vertexBuffer, 0);
     quint32 instances = 1;
@@ -766,6 +770,8 @@ void QSSGCustomMaterialSystem::rhiRenderRenderable(QSSGRhiContext *rhiCtx,
         instances = renderable.modelContext.model.instanceCount();
         vertexBuffers[1] = QRhiCommandBuffer::VertexInput(renderable.instanceBuffer, 0);
         vertexBufferCount = 2;
+        if (!RenderHelpers::bindInstanceIndices(ps, renderable, vertexBuffers, &vertexBufferCount))
+            return;
     }
     if (indexBuffer) {
         cb->setVertexInput(0, vertexBufferCount, vertexBuffers, indexBuffer, 0, renderable.subset.rhi.indexBuffer->indexFormat());

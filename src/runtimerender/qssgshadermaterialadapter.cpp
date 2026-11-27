@@ -71,6 +71,11 @@ bool QSSGShaderMaterialAdapter::usesSharedVariables()
     return false;
 }
 
+bool QSSGShaderMaterialAdapter::usesInstanceIndex()
+{
+    return false;
+}
+
 
 
 QSSGShaderDefaultMaterialAdapter::QSSGShaderDefaultMaterialAdapter(const QSSGRenderDefaultMaterial &material)
@@ -818,6 +823,11 @@ bool QSSGShaderCustomMaterialAdapter::usesSharedVariables()
     return m_material.m_usesSharedVariables;
 }
 
+bool QSSGShaderCustomMaterialAdapter::usesInstanceIndex()
+{
+    return m_material.m_renderFlags.testFlag(QSSGRenderCustomMaterial::RenderFlag::InstanceIndex);
+}
+
 namespace {
 
 // Custom material shader substitution table.
@@ -893,7 +903,7 @@ static const QSSGCustomMaterialVariableSubstitution qssg_var_subst_tab[] = {
     // instancing
     { "INSTANCE_COLOR", "qt_instanceColor", false },
     { "INSTANCE_DATA", "qt_instanceData", false },
-    { "INSTANCE_INDEX", "gl_InstanceIndex", false },
+    { "INSTANCE_INDEX", "qt_instanceIndex", false },
 
     // morphing
     { "MORPH_POSITION", "qt_getTargetPositionFromTargetId", false },
@@ -1009,6 +1019,8 @@ void QSSGShaderCustomMaterialAdapter::beginPrepareCustomShader(
 
                 if (trimmedId == QByteArrayLiteral("SCREEN_TEXTURE"))
                     md.flags |= QSSGCustomShaderMetaData::UsesScreenTexture;
+                else if (trimmedId == QByteArrayLiteral("INSTANCE_INDEX"))
+                    md.flags |= QSSGCustomShaderMetaData::UsesInstanceIndex;
                 else if (trimmedId == QByteArrayLiteral("SCREEN_MIP_TEXTURE"))
                     md.flags |= QSSGCustomShaderMetaData::UsesScreenMipTexture;
                 else if (trimmedId == QByteArrayLiteral("DEPTH_TEXTURE"))

@@ -38,6 +38,7 @@
 #include <QtCore/qspan.h>
 
 #include <array>
+#include <numeric>
 
 #include "qssgrenderpass_p.h"
 #include "rendererimpl/qssgrenderhelpers_p.h"
@@ -3326,28 +3327,112 @@ static void sortInstances(QSpan<QSSGRenderInstanceTableEntry> sortedInstances, Q
 }
 
 // Keeps the instances whose distance from the camera to where they are drawn is in
-// [minThreshold, maxThreshold); a negative threshold is no limit.
-static int cullLodInstances(QSpan<QSSGRenderInstanceTableEntry> lodInstances,
-                            QSpan<const QSSGRenderInstanceTableEntry> instances,
+// [minThreshold, maxThreshold); a negative threshold is no limit. The kept instances of the
+// table, or of its depth sorted copy, go to instanceData.lodData, and their rows in the table to
+// instanceData.lodInstanceIndices.
+static int cullLodInstances(QSSGRhiInstanceBufferData &instanceData,
+                            const QSSGRenderInstanceTable &table,
                             const QMatrix4x4 &globalInstanceTransform,
                             const QVector3D &localInstanceTranslation,
                             const QVector3D &cameraPosition, float minThreshold, float maxThreshold)
 {
+    // Either the depth sorted copy or the table itself, both with count() entries.
+    const bool sorted = table.isDepthSortingEnabled();
+    const auto instances = sorted
+            ? instanceEntries(instanceData.sortedData.constData(), instanceData.sortedData.size(), table.count())
+            : instanceEntries(table.constData(), table.dataSize(), table.count());
+    instanceData.lodData.resize(table.dataSize());
+    const auto lodInstances = instanceEntries(instanceData.lodData);
+    QList<qint32> &lodInstanceIndices = instanceData.lodInstanceIndices;
+
     const qsizetype count = qMin(instances.size(), lodInstances.size());
     // A negative threshold is unset, so it must not be squared.
     const float minDistanceSq = minThreshold >= 0.0f ? minThreshold * minThreshold : 0.0f;
     const float maxDistanceSq = maxThreshold >= 0.0f ? maxThreshold * maxThreshold : std::numeric_limits<float>::infinity();
 
+    // The depth sorted copy keeps the row of each of its instances in sortData, while the table
+    // itself is in the order of its rows.
+    Q_ASSERT(!sorted || instanceData.sortData.size() >= count);
+    lodInstanceIndices.resize(count);
     int realSize = 0;
     for (qsizetype i = 0; i < count; ++i) {
         const QSSGRenderInstanceTableEntry &instance = instances[i];
         const QVector3D position = instanceWorldPosition(instance, globalInstanceTransform, localInstanceTranslation);
         const float distanceSq = (cameraPosition - position).lengthSquared();
-        if (distanceSq >= minDistanceSq && distanceSq < maxDistanceSq)
+        if (distanceSq >= minDistanceSq && distanceSq < maxDistanceSq) {
+            lodInstanceIndices[realSize] = sorted ? instanceData.sortData[i].indexOrOffset : qint32(i);
             lodInstances[realSize++] = instance;
+        }
     }
+    lodInstanceIndices.resize(realSize);
 
     return realSize;
+}
+
+// Whether the shaders of the material read INSTANCE_INDEX, which gives every pipeline of the
+// material the qt_instanceIndex input, see QSSGMaterialVertexPipeline::beginVertexGeneration().
+// The buffer of the rows is created for the material rather than for the shaders of a pass, as
+// prepareInstancing() prepares the instances once per frame for all the passes. Each pipeline
+// takes the input from its own shaders, which therefore agree, see bindInstanceIndices().
+static bool usesInstanceIndex(const QSSGRenderGraphObject &material)
+{
+    return material.type == QSSGRenderGraphObject::Type::CustomMaterial
+            && static_cast<const QSSGRenderCustomMaterial &>(material).m_renderFlags.testFlag(
+                    QSSGRenderCustomMaterial::RenderFlag::InstanceIndex);
+}
+
+// INSTANCE_INDEX is the row of an instance in the instance table. The buffer prepareInstancing()
+// uploads holds the instances in a different order, or only some of them, when the table is depth
+// sorted or the model has an instancingLodMin or instancingLodMax range, so the instance number
+// of the draw call, gl_InstanceIndex, is not that row. The shaders that read INSTANCE_INDEX get
+// it from this buffer, with the row of each instance in the buffer: the qt_instanceIndex input,
+// see bakeVertexInputLocations(). Returns the buffer, or null when it cannot be created.
+static QRhiBuffer *prepareInstanceIndices(QSSGRhiContext *rhiCtx,
+                                          QSSGRhiInstanceBufferData &instanceData,
+                                          const QSSGRenderInstanceTable &table, bool usesLod)
+{
+    const bool sorted = table.isDepthSortingEnabled();
+    const qsizetype count = usesLod ? instanceData.lodInstanceIndices.size()
+                                    : (sorted ? instanceData.sortData.size()
+                                              : qsizetype(table.count()));
+    // A QRhiBuffer cannot be empty, so there is room for one index when no instance is drawn.
+    const quint32 size = quint32(qMax(count, 1) * sizeof(qint32));
+    bool update = instanceData.instanceIndicesDirty;
+    if (!instanceData.instanceIndexBuffer || instanceData.instanceIndexBuffer->size() < size) {
+        if (!instanceData.instanceIndexBuffer) {
+            instanceData.instanceIndexBuffer = rhiCtx->rhi()->newBuffer(QRhiBuffer::Dynamic,
+                                                                         QRhiBuffer::VertexBuffer,
+                                                                         size);
+        } else {
+            instanceData.instanceIndexBuffer->setSize(size);
+        }
+        if (!instanceData.instanceIndexBuffer->create()) {
+            qWarning("Failed to create the buffer of the instance table rows for INSTANCE_INDEX");
+            delete instanceData.instanceIndexBuffer;
+            instanceData.instanceIndexBuffer = nullptr;
+            return nullptr;
+        }
+        update = true;
+    }
+    if (update && count > 0) {
+        QByteArray indices(count * qsizetype(sizeof(qint32)), Qt::Uninitialized);
+        auto *dest = reinterpret_cast<qint32 *>(indices.data());
+        if (usesLod) {
+            std::copy(instanceData.lodInstanceIndices.cbegin(),
+                      instanceData.lodInstanceIndices.cend(), dest);
+        } else if (sorted) {
+            std::transform(instanceData.sortData.cbegin(), instanceData.sortData.cend(), dest,
+                           [](const QSSGRhiSortData &s) { return qint32(s.indexOrOffset); });
+        } else {
+            std::iota(dest, dest + count, qint32(0));
+        }
+        QRhiResourceUpdateBatch *rub = rhiCtx->rhi()->nextResourceUpdateBatch();
+        rub->updateDynamicBuffer(instanceData.instanceIndexBuffer, 0, quint32(indices.size()),
+                                 indices.constData());
+        rhiCtx->commandBuffer()->resourceUpdate(rub);
+    }
+    instanceData.instanceIndicesDirty = false;
+    return instanceData.instanceIndexBuffer;
 }
 
 bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
@@ -3388,7 +3473,7 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     bool transformChanged = instanceData.globalInstanceTransform != globalInstanceTransform
             || instanceData.localInstanceTranslation != localInstanceTranslation;
     bool updateInstanceBuffer = table != instanceData.table
-            || table->serial() != instanceData.serial
+            || table->generation() != instanceData.tableGeneration
             || sortingChanged
             || ((cameraDirectionChanged || transformChanged) && table->isDepthSortingEnabled());
     bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
@@ -3446,13 +3531,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         }
         if (data) {
             if (updateForLod) {
-                // Either the depth sorted copy or the table itself, both with count() entries.
-                const auto instances = table->isDepthSortingEnabled()
-                        ? instanceEntries(instanceData.sortedData.constData(), instanceData.sortedData.size(), table->count())
-                        : instanceEntries(table->constData(), table->dataSize(), table->count());
-                instanceData.lodData.resize(table->dataSize());
-                modelContext.model.instanceLodCount = cullLodInstances(instanceEntries(instanceData.lodData),
-                                                                      instances,
+                modelContext.model.instanceLodCount = cullLodInstances(instanceData,
+                                                                      *table,
                                                                       globalInstanceTransform,
                                                                       localInstanceTranslation,
                                                                       cameraPosition,
@@ -3475,8 +3555,12 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         } else {
             qWarning() << "NO DATA IN INSTANCE TABLE";
         }
+        // The rows for INSTANCE_INDEX follow the data, see prepareInstanceIndices().
+        instanceData.instanceIndicesDirty = true;
+        if (!usesLod)
+            instanceData.lodInstanceIndices.clear();
         instanceData.table = table;
-        instanceData.serial = table->serial();
+        instanceData.tableGeneration = table->generation();
         instanceData.cameraPosition = cameraPosition;
         instanceData.globalInstanceTransform = globalInstanceTransform;
         instanceData.localInstanceTranslation = localInstanceTranslation;
@@ -3484,6 +3568,9 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
         instanceData.lodMax = maxThreshold;
     }
     instanceBuffer = instanceData.buffer;
+    if (instanceBuffer && usesInstanceIndex(renderable->material))
+        renderable->instanceIndexBuffer = prepareInstanceIndices(rhiCtx, instanceData, *table,
+                                                                 usesLod);
     return instanceBuffer;
 }
 

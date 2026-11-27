@@ -345,6 +345,7 @@ public:
     const QSSGModelContext &modelContext;
     const QSSGRenderSubset &subset;
     QRhiBuffer *instanceBuffer = nullptr;
+    QRhiBuffer *instanceIndexBuffer = nullptr;
     float opacity;
     const QSSGRenderGraphObject &material;
     QSSGRenderableImage *firstImage;

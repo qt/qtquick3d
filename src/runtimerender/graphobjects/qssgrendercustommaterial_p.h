@@ -106,7 +106,8 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGRenderCustomMaterial : public QSSGRende
         Sheen = 1 << 20,
         Anisotropy = 1 << 21,
         Iridescence = 1 << 22,
-        Dispersion = 1 << 23
+        Dispersion = 1 << 23,
+        InstanceIndex = 1 << 24
     };
     Q_DECLARE_FLAGS(RenderFlags, RenderFlag)
 

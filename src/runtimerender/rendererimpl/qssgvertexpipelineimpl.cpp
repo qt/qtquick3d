@@ -197,6 +197,11 @@ void QSSGMaterialVertexPipeline::beginVertexGeneration(const QSSGShaderDefaultMa
         vertexShader.addIncoming("qt_instanceTransform2", "vec4");
         vertexShader.addIncoming("qt_instanceColor", "vec4");
         vertexShader.addIncoming("qt_instanceData", "vec4");
+        if (materialAdapter && materialAdapter->usesInstanceIndex())
+            vertexShader.addIncoming("qt_instanceIndex", "int");
+    } else if (materialAdapter && materialAdapter->usesInstanceIndex()) {
+        // A model that is not instanced is the only instance.
+        vertexShader.addDefinition("qt_instanceIndex", "0");
     }
     if (blendParticles) {
         vertexShader.addInclude("particles.glsllib");

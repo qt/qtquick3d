@@ -35,6 +35,13 @@ private slots:
     void depthSortingTurnedModel();
     void depthSortingTableSwitch();
     void depthSortingRelease();
+    void instanceIndex_data();
+    void instanceIndex();
+    void instanceIndexNotInstanced();
+    void instanceIndexChanged_data();
+    void instanceIndexChanged();
+    void instanceIndexShadowPass();
+    void instanceIndexDepthPass();
 };
 
 void tst_Instancing::initTestCase()
@@ -432,6 +439,173 @@ void tst_Instancing::depthSortingRelease()
         QVERIFY(waitForFrames(&view, 1));
     QVERIFY(!rhiCtx->m_instanceBuffersPerModel.contains(right));
     QVERIFY(hasCopy(left));
+}
+
+// The pixel of image at (x, y) of the 400x400 scene that the INSTANCE_INDEX tests lay out. The
+// scene is stretched to the window, which has another size on Android, 320x616 on the emulator
+// in CI, and the orthographic camera keeps the instances at the same distance from its center.
+static QColor scenePixel(const QImage &image, const QQuickView &view, qreal x, qreal y)
+{
+    const qreal ratio = image.width() / qreal(view.width());
+    return image.pixelColor(qRound((view.width() / 2.0 + x - 200) * ratio),
+                            qRound((view.height() / 2.0 + y - 200) * ratio));
+}
+
+void tst_Instancing::instanceIndex_data()
+{
+    QTest::addColumn<bool>("sorting");
+    QTest::addColumn<bool>("ranged");
+    QTest::newRow("table") << false << false;
+    QTest::newRow("depth-sorted") << true << false;
+    QTest::newRow("ranged") << false << true;
+    QTest::newRow("depth-sorted-ranged") << true << true;
+}
+
+// INSTANCE_INDEX is the row of the instance in the table, also when the instances are drawn in
+// another order, from a depth sorted copy, or only some of them, in the range of
+// instancingLodMin.
+void tst_Instancing::instanceIndex()
+{
+    QFETCH(bool, sorting);
+    QFETCH(bool, ranged);
+
+    QQuickView view;
+    QVERIFY(showScene(view, "instanceindex.qml"));
+    view.rootObject()->setProperty("sorting", sorting);
+    view.rootObject()->setProperty("ranged", ranged);
+
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+
+    // The color of each row of the table, from left to right: red, green, blue and white.
+    const QColor expected[] = { Qt::red, Qt::green, Qt::blue, Qt::white };
+    for (int row = 0; row < 4; ++row) {
+        const QColor color = scenePixel(result, view, 50 + 100 * row, 200);
+        // instancingLodMin leaves out the nearest instance, row 0.
+        const QColor want = (ranged && row == 0) ? QColor(Qt::black) : expected[row];
+        QVERIFY2(qAbs(color.red() - want.red()) <= FUZZ
+                         && qAbs(color.green() - want.green()) <= FUZZ
+                         && qAbs(color.blue() - want.blue()) <= FUZZ,
+                 qPrintable(QStringLiteral("row %1: got %2, expected %3")
+                                    .arg(row).arg(color.name(), want.name())));
+    }
+}
+
+// A model that is not instanced is the only instance, so INSTANCE_INDEX is 0.
+void tst_Instancing::instanceIndexNotInstanced()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "instanceindex.qml"));
+    view.rootObject()->setProperty("instanced", false);
+
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+
+    const QColor color = result.pixelColor(result.width() / 2, result.height() / 2);
+    const QColor want(Qt::red);
+    QVERIFY2(qAbs(color.red() - want.red()) <= FUZZ
+                     && qAbs(color.green() - want.green()) <= FUZZ
+                     && qAbs(color.blue() - want.blue()) <= FUZZ,
+             qPrintable(QStringLiteral("got %1, expected %2").arg(color.name(), want.name())));
+}
+
+void tst_Instancing::instanceIndexChanged_data()
+{
+    QTest::addColumn<QVariantMap>("initial");
+    QTest::addColumn<QVariantMap>("changed");
+    QTest::addColumn<QList<QColor>>("expected");
+    QTest::addColumn<QList<QColor>>("expectedShared");
+
+    const QList<QColor> rows = { Qt::red, Qt::green, Qt::blue, Qt::white };
+    const QList<QColor> swappedRows = { Qt::white, Qt::green, Qt::blue, Qt::red };
+    const QList<QColor> rangedRows = { Qt::black, Qt::green, Qt::blue, Qt::white };
+    const QVariantMap sorted = { { QStringLiteral("sorting"), true } };
+    const QVariantMap swapped = { { QStringLiteral("swapped"), true } };
+
+    QTest::newRow("sorting-turned-off") << sorted << QVariantMap { { QStringLiteral("sorting"), false } }
+                                        << rows << QList<QColor>();
+    QTest::newRow("range-removed-sorted") << QVariantMap { { QStringLiteral("sorting"), true }, { QStringLiteral("ranged"), true } }
+                                          << QVariantMap { { QStringLiteral("ranged"), false } }
+                                          << rows << QList<QColor>();
+    QTest::newRow("table-changed") << QVariantMap() << swapped << swappedRows << QList<QColor>();
+    QTest::newRow("table-changed-sorted") << sorted << swapped << swappedRows << QList<QColor>();
+    QTest::newRow("shared-table") << QVariantMap { { QStringLiteral("shared"), true } } << QVariantMap()
+                                  << rows << rangedRows;
+}
+
+// INSTANCE_INDEX follows the table, its sorting and the range after the first frame, also for
+// two models that share a table, one with a range and one without, the one below.
+void tst_Instancing::instanceIndexChanged()
+{
+    QFETCH(QVariantMap, initial);
+    QFETCH(QVariantMap, changed);
+    QFETCH(QList<QColor>, expected);
+    QFETCH(QList<QColor>, expectedShared);
+
+    QQuickView view;
+    QVERIFY(showScene(view, "instanceindex.qml"));
+    for (auto it = initial.cbegin(); it != initial.cend(); ++it)
+        QVERIFY(view.rootObject()->setProperty(it.key().toUtf8().constData(), it.value()));
+    QVERIFY(!grab(&view).isNull());
+    for (auto it = changed.cbegin(); it != changed.cend(); ++it)
+        QVERIFY(view.rootObject()->setProperty(it.key().toUtf8().constData(), it.value()));
+
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+    const auto compareRow = [&](const QList<QColor> &colors, int y) {
+        for (int row = 0; row < colors.size(); ++row) {
+            const QColor color = scenePixel(result, view, 50 + 100 * row, y);
+            const QColor &want = colors.at(row);
+            if (qAbs(color.red() - want.red()) > FUZZ || qAbs(color.green() - want.green()) > FUZZ
+                || qAbs(color.blue() - want.blue()) > FUZZ) {
+                qWarning("row %d at %d: got %s, expected %s", row, y, qPrintable(color.name()),
+                         qPrintable(want.name()));
+                return false;
+            }
+        }
+        return true;
+    };
+    QVERIFY(compareRow(expected, 200));
+    QVERIFY(compareRow(expectedShared, 300));
+}
+
+// The shadow map pass draws the instances with the same INSTANCE_INDEX as the main pass: the
+// shadows are those of the rows 1 to 3, below them on the floor.
+void tst_Instancing::instanceIndexShadowPass()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "instanceindexpasses.qml"));
+    QVERIFY(view.rootObject()->setProperty("shadows", true));
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+
+    for (int row = 0; row < 4; ++row) {
+        // The light is tilted by 30 degrees and the floor 200 behind: the shadows are 115 below.
+        const QColor color = scenePixel(result, view, 50 + 100 * row, 215);
+        const bool shadowed = color.red() < 160;
+        QVERIFY2(shadowed == (row > 0),
+                 qPrintable(QStringLiteral("row %1: got %2").arg(row).arg(color.name())));
+    }
+}
+
+// The depth texture pass draws the instances with the same INSTANCE_INDEX as the main pass: the
+// depth texture has the rows 1 to 3.
+void tst_Instancing::instanceIndexDepthPass()
+{
+    QQuickView view;
+    QVERIFY(showScene(view, "instanceindexpasses.qml"));
+    QVERIFY(view.rootObject()->setProperty("depthTexture", true));
+    const QImage result = grab(&view);
+    QVERIFY(!result.isNull());
+
+    for (int row = 0; row < 4; ++row) {
+        const QColor color = scenePixel(result, view, 50 + 100 * row, 200);
+        const QColor want = row > 0 ? QColor(Qt::red) : QColor(Qt::black);
+        QVERIFY2(qAbs(color.red() - want.red()) <= FUZZ && qAbs(color.green() - want.green()) <= FUZZ
+                         && qAbs(color.blue() - want.blue()) <= FUZZ,
+                 qPrintable(QStringLiteral("row %1: got %2, expected %3")
+                                    .arg(row).arg(color.name(), want.name())));
+    }
 }
 
 QTEST_MAIN(tst_Instancing)

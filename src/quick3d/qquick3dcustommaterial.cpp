@@ -1192,7 +1192,7 @@ QT_BEGIN_NAMESPACE
     \li \c INSTANCE_MODELVIEWPROJECTION_MATRIX -> mat4, replacement for \c MODELVIEWPROJECTION_MATRIX, including the instancing transformation.
     \li \c INSTANCE_COLOR -> vec4, the instance color: to be combined with \c {COLOR}.
     \li \c INSTANCE_DATA -> vec4, instance custom data.
-    \li \c INSTANCE_INDEX -> int, the instance number, and index into the instancing table.
+    \li \c INSTANCE_INDEX -> int, the index of the instance in the instancing table.
     \endlist
 
     \section1 Screen, depth, and other textures
@@ -1819,6 +1819,8 @@ static void setCustomMaterialFlagsFromShader(QSSGRenderCustomMaterial *material,
         material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::Iridescence, true);
     if (meta.flags.testFlag(QSSGCustomShaderMetaData::UsesDispersion))
         material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::Dispersion, true);
+    if (meta.flags.testFlag(QSSGCustomShaderMetaData::UsesInstanceIndex))
+        material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::InstanceIndex, true);
     if (meta.flags.testFlag(QSSGCustomShaderMetaData::UsesClearcoatFresnelScaleBias))
         material->m_renderFlags.setFlag(QSSGRenderCustomMaterial::RenderFlag::ClearcoatFresnelScaleBias, true);
     if (meta.flags.testFlag(QSSGCustomShaderMetaData::UsesFresnelScaleBias))

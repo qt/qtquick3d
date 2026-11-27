@@ -493,6 +493,7 @@ public:
         int transform2 = -1;
         int color = -1;
         int data = -1;
+        int index = -1; // qt_instanceIndex, in a binding of its own after the instance buffer
     } instanceLocations;
 
     enum class UniformFlag {
@@ -860,10 +861,17 @@ struct QSSGRhiInstanceBufferData
     QMatrix4x4 globalInstanceTransform;
     QVector3D localInstanceTranslation;
     QByteArray lodData; // the instances in the range of lodMin/lodMax, see prepareInstancing()
+    // The row in the table of each instance in lodData, for INSTANCE_INDEX.
+    QList<qint32> lodInstanceIndices;
+    // The rows of the instances in buffer, for the shaders that read INSTANCE_INDEX, uploaded
+    // again when the data is rebuilt, see QSSGLayerRenderData::prepareInstancing().
+    QRhiBuffer *instanceIndexBuffer = nullptr;
+    bool instanceIndicesDirty = true;
     float lodMin = -1.0f;
     float lodMax = -1.0f;
+    // The table the data was built from, and its generation then.
     const QSSGRenderInstanceTable *table = nullptr;
-    int serial = -1;
+    int tableGeneration = -1;
     bool owned = true;
     bool sorting = false;
 };

@@ -112,6 +112,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderMaterialAdapter
                                            QSSGRhiShaderPipeline &shaderPipeline,
                                            const QSSGRenderContextInterface &context);
     virtual bool usesSharedVariables();
+    virtual bool usesInstanceIndex();
 };
 
 struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderDefaultMaterialAdapter final : public QSSGShaderMaterialAdapter
@@ -276,6 +277,7 @@ struct Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderCustomMaterialAdapter final : pub
                                    QSSGRhiShaderPipeline &shaderPipeline,
                                    const QSSGRenderContextInterface &context) override;
     bool usesSharedVariables() override;
+    bool usesInstanceIndex() override;
 
     using StringPair = QPair<QByteArray, QByteArray>;
     using StringPairList = QVarLengthArray<StringPair, 16>;

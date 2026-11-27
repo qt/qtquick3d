@@ -380,6 +380,13 @@ void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShade
                                              instanceBufferLocations.data,
                                              QRhiVertexInputAttribute::Float4,
                                              sizeof(float) * 4 * 4));
+        // index
+        if (instanceBufferLocations.index >= 0) {
+            attrs.append(QRhiVertexInputAttribute(instanceBufferBinding + 1,
+                                                 instanceBufferLocations.index,
+                                                 QRhiVertexInputAttribute::SInt,
+                                                 0));
+        }
     }
 
     ia->inputLayout.setAttributes(attrs.cbegin(), attrs.cend());
@@ -442,6 +449,8 @@ void QSSGRhiShaderPipeline::addStage(const QRhiShaderStage &stage, StageFlags fl
                     instanceLocations.color = var.location;
                 } else if (var.name == "qt_instanceData") {
                     instanceLocations.data = var.location;
+                } else if (var.name == "qt_instanceIndex") {
+                    instanceLocations.index = var.location;
                 } else {
                     qWarning("Ignoring vertex input %s in shader", var.name.constData());
                 }
@@ -1331,6 +1340,7 @@ void QSSGRhiContextPrivate::releaseCachedResources()
     for (const auto &instanceData : std::as_const(m_instanceBuffers)) {
         if (instanceData.owned)
             delete instanceData.buffer;
+        delete instanceData.instanceIndexBuffer;
     }
 
     m_instanceBuffers.clear();
@@ -1338,6 +1348,7 @@ void QSSGRhiContextPrivate::releaseCachedResources()
     for (const auto &instanceData : std::as_const(m_instanceBuffersPerModel)) {
         if (instanceData.owned)
             delete instanceData.buffer;
+        delete instanceData.instanceIndexBuffer;
     }
 
     m_instanceBuffersPerModel.clear();
@@ -1642,6 +1653,7 @@ void QSSGRhiContextPrivate::releaseInstanceBuffer(QSSGRenderInstanceTable *insta
     if (it != m_instanceBuffers.constEnd()) {
         if (it->owned)
             delete it->buffer;
+        delete it->instanceIndexBuffer;
         m_instanceBuffers.erase(it);
     }
 
@@ -1667,11 +1679,14 @@ void QSSGRhiContextPrivate::releaseModelInstanceCopy(const QSSGRenderModel *mode
     if (instanceData.owned)
         delete instanceData.buffer;
     instanceData.buffer = nullptr;
+    delete instanceData.instanceIndexBuffer;
+    instanceData.instanceIndexBuffer = nullptr;
     instanceData.sortedData = {};
     instanceData.sortData = {};
     instanceData.lodData = {};
+    instanceData.lodInstanceIndices = {};
     // Rebuilt from the table if the model needs a copy again.
-    instanceData.serial = -1;
+    instanceData.tableGeneration = -1;
     instanceData.sorting = false;
 }
 
@@ -1681,6 +1696,7 @@ void QSSGRhiContextPrivate::releaseModelInstanceData(const QSSGRenderModel *mode
     if (it != m_instanceBuffersPerModel.constEnd()) {
         if (it->owned)
             delete it->buffer;
+        delete it->instanceIndexBuffer;
         m_instanceBuffersPerModel.erase(it);
     }
 }
