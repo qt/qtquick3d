@@ -135,7 +135,9 @@ public:
             QRhiCommandBuffer *cb = rhiCtx->commandBuffer();
             cb->debugMarkBegin(QByteArrayLiteral("QtQuick3D Blit Pass"));
 
-            const auto tonemapMode = QSSGLayerRenderData::getCurrent(data)->layer.tonemapMode;
+            // With effects, the last pass of the last effect tonemaps
+            const auto &layer = QSSGLayerRenderData::getCurrent(data)->layer;
+            const auto tonemapMode = layer.firstEffect ? QSSGRenderLayer::TonemapMode::None : layer.tonemapMode;
             const auto &shaderPipeline = shaderCache->getBuiltInRhiShaders().getRhiSimpleQuadShader(ps.viewCount, tonemapMode);
 
             QRhiSampler *sampler = rhiCtx->sampler({ QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,

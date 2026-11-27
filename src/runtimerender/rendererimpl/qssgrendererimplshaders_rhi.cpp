@@ -149,7 +149,7 @@ QSSGRhiShaderPipelinePtr QSSGBuiltInRhiShaderCache::getRhiSimpleQuadShader(int v
         tonemapMode = QSSGRenderLayer::TonemapMode::None;
 
     const size_t index = qMin(size_t(tonemapMode), std::size(variant) - 1);
-    return getBuiltinRhiShader(QByteArray(variant[index]), m_cache.simpleQuadRhiShader, viewCount);
+    return getBuiltinRhiShader(QByteArray(variant[index]), m_cache.simpleQuadRhiShader[index], viewCount);
 }
 
 QSSGRhiShaderPipelinePtr QSSGBuiltInRhiShaderCache::getRhiLightmapUVRasterizationShader(LightmapUVRasterizationShaderMode mode)

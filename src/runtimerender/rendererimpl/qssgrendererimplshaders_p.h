@@ -92,7 +92,7 @@ private:
         BuiltinShader supersampleResolveRhiShader;
         BuiltinShader progressiveAARhiShader;
         BuiltinShader texturedQuadRhiShader;
-        BuiltinShader simpleQuadRhiShader;
+        BuiltinShader simpleQuadRhiShader[QSSGRenderLayer::TonemapModeCount];
         BuiltinShader lightmapUVRasterShader;
         BuiltinShader lightmapUVRasterShader_uv;
         BuiltinShader lightmapUVRasterShader_uv_tangent;
