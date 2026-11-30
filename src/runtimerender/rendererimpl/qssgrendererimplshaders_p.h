@@ -88,7 +88,7 @@ private:
         BuiltinShader gridShader;
         BuiltinShader ssaoRhiShader;
         BuiltinShader skyBoxRhiShader[QSSGRenderLayer::TonemapModeCount * 2 /* rgbe+hdr */];
-        BuiltinShader skyBoxCubeRhiShader;
+        BuiltinShader skyBoxCubeRhiShader[2];
         BuiltinShader supersampleResolveRhiShader;
         BuiltinShader progressiveAARhiShader;
         BuiltinShader texturedQuadRhiShader;
