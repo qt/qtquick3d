@@ -2023,8 +2023,10 @@ bool QSSGLayerRenderData::prepareItem2DsForRender(const QSSGRenderContextInterfa
                 i2d.renderer = nullptr;
             }
 
-            if (!i2d.renderer)
+            if (!i2d.renderer) {
                 i2d.renderer = sgRc->createRenderer(QSGRendererInterface::RenderMode3D);
+                QObject::connect(i2d.renderer, SIGNAL(sceneGraphChanged()), theItem2D->m_frontEndObject, SLOT(update()));
+            }
 
             if (i2d.renderer->rootNode() != theItem2D->m_rootNode) {
                 i2d.renderer->setRootNode(theItem2D->m_rootNode);
@@ -2819,7 +2821,8 @@ bool QSSGLayerRenderData::prepareInstancing(QSSGRhiContext *rhiCtx,
     bool cameraDirectionChanged = !qFuzzyCompare(instanceData.sortedCameraDirection, cameraDirection);
     bool cameraPositionChanged = !qFuzzyCompare(instanceData.cameraPosition, cameraPosition);
     bool updateInstanceBuffer = table->serial() != instanceData.serial || sortingChanged || (cameraDirectionChanged && table->isDepthSortingEnabled());
-    bool updateForLod = cameraPositionChanged && usesLod;
+    bool instanceBufferSizeChanged = instanceData.buffer && instanceBufferSize != instanceData.buffer->size();
+    bool updateForLod = (cameraPositionChanged || instanceBufferSizeChanged) && usesLod;
     if (sortingChanged && !table->isDepthSortingEnabled()) {
         instanceData.sortedData.clear();
         instanceData.sortData.clear();

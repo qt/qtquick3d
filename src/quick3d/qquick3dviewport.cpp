@@ -356,6 +356,10 @@ QQmlListProperty<QObject> QQuick3DViewport::data()
     This property specifies which \l Camera is used to render the scene. If this
     property is not set, then the first enabled camera in the scene will be used.
 
+    \note It is strongly recommended to explicitly set this property and not rely
+    on automatic camera selection. If there are multiple cameras in the scene, automatic
+    camera selection does not provide any guarantees regarding which camera will be selected.
+
     \note If this property contains a camera that's not \l {Node::visible}{visible} then
     no further attempts to find a camera will be done.
 
@@ -426,6 +430,12 @@ QQuick3DNode *QQuick3DViewport::scene() const
     viewport. The node does not have to be a child of the View3D. This
     referenced node becomes a sibling with child nodes of View3D, if there are
     any.
+
+    \note Scenes can only be shared between View3D items that are in the same
+    \l{QQuickWindow}{window}.
+
+    \note When sharing scenes between multiple View3D items the imported scene should
+    be imported in whole, that is, importing a subtree of a scene is not supported.
 
     \note This property can only be set once, and subsequent changes will have
     no effect.
@@ -567,8 +577,10 @@ QQuick3DSceneRenderer *QQuick3DViewport::createRenderer() const
             }
         }
 
-        if (rci)
+        if (rci) {
             renderer = new QQuick3DSceneRenderer(rci);
+            Q_QUICK3D_PROFILE_ASSIGN_ID(this, renderer);
+        }
     }
 
     return renderer;
