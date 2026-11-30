@@ -56,7 +56,7 @@ QSSGRhiShaderPipelinePtr QSSGBuiltInRhiShaderCache::getRhiSkyBoxCubeShader(QSSGR
 {
     const bool rawPixels = (!isLinear && tonemapMode == QSSGRenderLayer::TonemapMode::Linear) || (isLinear && tonemapMode == QSSGRenderLayer::TonemapMode::None);
     auto shaderName = rawPixels ? QByteArrayLiteral("skyboxcube") : QByteArrayLiteral("skyboxcube_runtime_tonemapping");
-    return getBuiltinRhiShader(shaderName, m_cache.skyBoxCubeRhiShader, viewCount);
+    return getBuiltinRhiShader(shaderName, m_cache.skyBoxCubeRhiShader[rawPixels ? 0 : 1], viewCount);
 }
 
 static inline constexpr size_t getSkyboxIndex(QSSGRenderLayer::TonemapMode tonemapMode, bool isRGBE)
