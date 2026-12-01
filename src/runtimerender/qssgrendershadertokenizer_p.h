@@ -25,9 +25,10 @@ QT_BEGIN_NAMESPACE
 // A minimal tokenizer for the GLSL-ish shader snippets used by the custom
 // material, effect, quad texture provider and user render pass APIs. It does not
 // try to be a full GLSL lexer; it only classifies the tokens these code paths
-// need (identifiers, comments, braces, parens, brackets and semicolons) so that
-// keyword detection/replacement can be done without re-implementing comment
-// skipping and identifier boundary handling in each caller.
+// need (identifiers, numeric literals, comments, braces, parens, brackets and
+// semicolons) so that keyword detection/replacement can be done without
+// re-implementing comment skipping and identifier boundary handling in each
+// caller. For Token_Identifier and Token_Value, the text is [identifier, pos).
 //
 // This is based on the Qt Quick shader rewriter (with fixes).
 class Q_QUICK3DRUNTIMERENDER_EXPORT QSSGShaderTokenizer
@@ -43,6 +44,7 @@ public:
         Token_Identifier,
         Token_OpenBraket,
         Token_CloseBraket,
+        Token_Value,
         Token_Unspecified,
 
         Token_EOF

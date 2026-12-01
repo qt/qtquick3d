@@ -17,6 +17,7 @@ static constexpr Token SemiColon = QSSGShaderTokenizer::Token_SemiColon;
 static constexpr Token Identifier = QSSGShaderTokenizer::Token_Identifier;
 static constexpr Token OpenBraket = QSSGShaderTokenizer::Token_OpenBraket;
 static constexpr Token CloseBraket = QSSGShaderTokenizer::Token_CloseBraket;
+static constexpr Token Value = QSSGShaderTokenizer::Token_Value;
 static constexpr Token Unspecified = QSSGShaderTokenizer::Token_Unspecified;
 
 class tst_ShaderTokenizer : public QObject
@@ -26,7 +27,7 @@ class tst_ShaderTokenizer : public QObject
 private:
     struct Lexed {
         Token token;
-        QByteArray identifier; // The matched text, for Token_Identifier only.
+        QByteArray text; // The matched text, for Token_Identifier and Token_Value only.
     };
 
     static QList<Lexed> lex(const char *src)
@@ -35,10 +36,10 @@ private:
         tok.initialize(src);
         QList<Lexed> out;
         for (Token t = tok.next(); t != QSSGShaderTokenizer::Token_EOF; t = tok.next()) {
-            QByteArray id;
-            if (t == QSSGShaderTokenizer::Token_Identifier)
-                id = QByteArray(tok.identifier, tok.pos - tok.identifier);
-            out.push_back({ t, id });
+            QByteArray text;
+            if (t == QSSGShaderTokenizer::Token_Identifier || t == QSSGShaderTokenizer::Token_Value)
+                text = QByteArray(tok.identifier, tok.pos - tok.identifier);
+            out.push_back({ t, text });
         }
         return out;
     }
@@ -63,7 +64,12 @@ private slots:
     void blockComment();
     void braceInsideComment();
     void unterminatedBlockComment();
-    void numbersAndOperatorsAreUnspecified();
+    void operatorsAreUnspecified();
+    void numericLiterals_data();
+    void numericLiterals();
+    void numericLiteralInExpression();
+    void hexMinusIsNotAnExponent();
+    void whitespaceIsSkipped();
     void preprocessorLinesAreNotSkipped();
 };
 
@@ -99,10 +105,10 @@ void tst_ShaderTokenizer::identifierText()
     const QList<Lexed> lexed = lex("foo + barBaz123");
     QCOMPARE(lexed.size(), 3);
     QCOMPARE(lexed.at(0).token, Identifier);
-    QCOMPARE(lexed.at(0).identifier, QByteArray("foo"));
+    QCOMPARE(lexed.at(0).text, QByteArray("foo"));
     QCOMPARE(lexed.at(1).token, Unspecified); // '+'
     QCOMPARE(lexed.at(2).token, Identifier);
-    QCOMPARE(lexed.at(2).identifier, QByteArray("barBaz123"));
+    QCOMPARE(lexed.at(2).text, QByteArray("barBaz123"));
 }
 
 void tst_ShaderTokenizer::lineComment()
@@ -131,12 +137,69 @@ void tst_ShaderTokenizer::unterminatedBlockComment()
              (QList<Token>{ Identifier, Comment }));
 }
 
-void tst_ShaderTokenizer::numbersAndOperatorsAreUnspecified()
+void tst_ShaderTokenizer::operatorsAreUnspecified()
 {
-    // The tokenizer only classifies identifiers, comments and a handful of punctuation;
-    // everything else (numbers, operators, ...) is reported as Token_Unspecified.
-    QCOMPARE(kinds("1 + 2"),
-             (QList<Token>{ Unspecified, Unspecified, Unspecified }));
+    QCOMPARE(kinds("a + b * c, d = e"),
+             (QList<Token>{ Identifier, Unspecified, Identifier, Unspecified, Identifier,
+                            Unspecified, Identifier, Unspecified, Identifier }));
+}
+
+void tst_ShaderTokenizer::numericLiterals_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<QByteArray>("value");
+
+    QTest::newRow("decimal") << QByteArray("42") << QByteArray("42");
+    QTest::newRow("unsigned") << QByteArray("3u") << QByteArray("3u");
+    QTest::newRow("float") << QByteArray("1.5") << QByteArray("1.5");
+    QTest::newRow("floatSuffix") << QByteArray("2.0f") << QByteArray("2.0f");
+    QTest::newRow("exponent") << QByteArray("1e5") << QByteArray("1e5");
+    QTest::newRow("negativeExponent") << QByteArray("1e-5") << QByteArray("1e-5");
+    QTest::newRow("positiveExponentSuffix") << QByteArray("1.5E+3f") << QByteArray("1.5E+3f");
+    QTest::newRow("hex") << QByteArray("0xFF") << QByteArray("0xFF");
+}
+
+void tst_ShaderTokenizer::numericLiterals()
+{
+    // A literal is one Token_Value, so its suffix or hex digits do not show up
+    // as an identifier.
+    QFETCH(QByteArray, source);
+    QFETCH(QByteArray, value);
+
+    const QList<Lexed> lexed = lex(source.constData());
+    QCOMPARE(lexed.size(), 1);
+    QCOMPARE(lexed.at(0).token, Value);
+    QCOMPARE(lexed.at(0).text, value);
+}
+
+void tst_ShaderTokenizer::numericLiteralInExpression()
+{
+    const QList<Lexed> lexed = lex("x[2]*0x10u;");
+    QCOMPARE(lexed.size(), 7);
+    QCOMPARE(lexed.at(0).token, Identifier);
+    QCOMPARE(lexed.at(1).token, OpenBraket);
+    QCOMPARE(lexed.at(2).token, Value);
+    QCOMPARE(lexed.at(2).text, QByteArray("2"));
+    QCOMPARE(lexed.at(3).token, CloseBraket);
+    QCOMPARE(lexed.at(4).token, Unspecified); // '*'
+    QCOMPARE(lexed.at(5).token, Value);
+    QCOMPARE(lexed.at(5).text, QByteArray("0x10u"));
+    QCOMPARE(lexed.at(6).token, SemiColon);
+}
+
+void tst_ShaderTokenizer::hexMinusIsNotAnExponent()
+{
+    const QList<Lexed> lexed = lex("0x1e-5");
+    QCOMPARE(lexed.size(), 3);
+    QCOMPARE(lexed.at(0).text, QByteArray("0x1e"));
+    QCOMPARE(lexed.at(1).token, Unspecified); // '-'
+    QCOMPARE(lexed.at(2).text, QByteArray("5"));
+}
+
+void tst_ShaderTokenizer::whitespaceIsSkipped()
+{
+    QCOMPARE(kinds(" a\tb\nc\r\nd\fe\vf "),
+             (QList<Token>{ Identifier, Identifier, Identifier, Identifier, Identifier, Identifier }));
 }
 
 void tst_ShaderTokenizer::preprocessorLinesAreNotSkipped()

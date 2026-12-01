@@ -34,7 +34,6 @@ QSSGShaderTokenizer::Token QSSGShaderTokenizer::next()
             return Token_Unspecified;
 
         case ';': return Token_SemiColon;
-        case '\0': return Token_EOF;
         case '{': return Token_OpenBrace;
         case '}': return Token_CloseBrace;
         case '(': return Token_OpenParen;
@@ -43,8 +42,11 @@ QSSGShaderTokenizer::Token QSSGShaderTokenizer::next()
         case ']': return Token_CloseBraket;
 
         case ' ':
+        case '\t':
         case '\n':
-        case '\r': break;
+        case '\r':
+        case '\f':
+        case '\v': break;
         default:
             // Identifier...
             if ((c >= 'a' && c <= 'z' ) || (c >= 'A' && c <= 'Z' ) || c == '_') {
@@ -56,6 +58,21 @@ QSSGShaderTokenizer::Token QSSGShaderTokenizer::next()
                     ++pos;
                 }
                 return Token_Identifier;
+            } else if (c >= '0' && c <= '9') {
+                // Consume suffixes, hex digits and signed exponents too (1.5, 3u,
+                // 0x10, 1e-5), so that they are not split into a value and an
+                // identifier. In hex, 0x1e-5 is a subtraction.
+                identifier = pos - 1;
+                const bool hex = c == '0' && (*pos == 'x' || *pos == 'X');
+                while (*pos && (*pos == '.' || *pos == '_'
+                                || (*pos >= '0' && *pos <= '9')
+                                || (*pos >= 'a' && *pos <= 'z')
+                                || (*pos >= 'A' && *pos <= 'Z'))) {
+                    if (!hex && (*pos == 'e' || *pos == 'E') && (pos[1] == '+' || pos[1] == '-'))
+                        ++pos;
+                    ++pos;
+                }
+                return Token_Value;
             } else {
                 return Token_Unspecified;
             }
