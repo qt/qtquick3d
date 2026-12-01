@@ -29,6 +29,7 @@
 #include <QtQuick3DRuntimeRender/private/qssglightmapper_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgdebugdrawsystem_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgshadermaterialadapter_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgshaderresourcemergecontext_p.h>
 
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 #include <QtQuick3DUtils/private/qssgassert_p.h>
@@ -2627,6 +2628,21 @@ void QSSGLayerRenderData::updateFilteredLayerNodes(quint32 layerMask)
     renderableParticles = {particlesView.begin(), particlesView.end()};
 }
 
+static bool hasLinkedListOitBindings(QRhi *rhi)
+{
+    // The abuffer, aux and counter images (or buffers) get the first bindings
+    // after the uniform buffers. With OpenGL the binding number is the image
+    // unit or buffer binding point, of which there can be as few as 4.
+    constexpr int resourceCount = 3;
+    constexpr int lastBinding = QSSGShaderResourceMergeContext::FIRST_CUSTOM_RESOURCE_BINDING_POINT + resourceCount - 1;
+#ifdef QSSG_OIT_USE_BUFFERS
+    return rhi->resourceLimit(QRhi::MaxStorageBufferBindings) > lastBinding
+            && rhi->resourceLimit(QRhi::MaxFragmentStorageBuffers) >= resourceCount;
+#else
+    return rhi->resourceLimit(QRhi::MaxStorageImageBindings) > lastBinding;
+#endif
+}
+
 void QSSGLayerRenderData::prepareForRender()
 {
     QSSG_ASSERT_X(layerPrepResult.isNull(), "Prep-result was not reset for render!", layerPrepResult = {});
@@ -2704,7 +2720,8 @@ void QSSGLayerRenderData::prepareForRender()
         if (!orderIndependentTransparencyEnabled && warnOnce(OneShotWarning::OitUnsupported))
             qCWarning(lcQuick3DRender) << "WeightedBlended OIT is requested, but it is not supported.";
     } else if (layer.oitMethod == QSSGRenderLayer::OITMethod::LinkedList) {
-        orderIndependentTransparencyEnabled = rhiCtx->rhi()->isTextureFormatSupported(QRhiTexture::RGBA32UI, QRhiTexture::UsedWithLoadStore);
+        orderIndependentTransparencyEnabled = rhiCtx->rhi()->isTextureFormatSupported(QRhiTexture::RGBA32UI, QRhiTexture::UsedWithLoadStore)
+                && hasLinkedListOitBindings(rhiCtx->rhi());
         if (rhiCtx->mainPassSampleCount() > 1)
             orderIndependentTransparencyEnabled &= rhiCtx->rhi()->isFeatureSupported(QRhi::SampleVariables);
         if (!orderIndependentTransparencyEnabled && warnOnce(OneShotWarning::OitUnsupported))
