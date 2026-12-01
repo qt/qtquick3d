@@ -10,12 +10,12 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-STORAGE_BUFFER(counterBuffer, "volatile readonly") {
+STORAGE_BUFFER(counterBuffer, volatile readonly) {
     uint counter[];
 }
 
-SHADER_IMAGE("r32ui", histogramImage, uimage2D, "volatile readonly");
-SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+SHADER_IMAGE(r32ui, histogramImage, uimage2D, volatile readonly);
+SHADER_IMAGE(rgba8, targetImage, image2D, writeonly);
 
 void main() {
     ivec2 size = imageSize(targetImage);

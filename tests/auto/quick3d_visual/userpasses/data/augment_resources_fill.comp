@@ -6,11 +6,11 @@
 
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
-STORAGE_BUFFER(fillBuffer, "writeonly") {
+STORAGE_BUFFER(fillBuffer, writeonly) {
     vec4 values[];
 }
 
-SHADER_IMAGE("rgba8", fillImage, image2D, "writeonly");
+SHADER_IMAGE(rgba8, fillImage, image2D, writeonly);
 
 void main()
 {

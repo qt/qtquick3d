@@ -75,7 +75,7 @@ QT_BEGIN_NAMESPACE
     \badcode
     layout(local_size_x = 1) in;
 
-    STORAGE_BUFFER(drawArgs, "writeonly") {
+    STORAGE_BUFFER(drawArgs, writeonly) {
         uint vertexCount;
         uint instanceCount;
         uint firstVertex;

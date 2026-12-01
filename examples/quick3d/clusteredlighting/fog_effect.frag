@@ -16,11 +16,11 @@ struct Light
     vec4 intensity;
 };
 
-STORAGE_BUFFER(lightBuffers, "readonly") {
+STORAGE_BUFFER(lightBuffers, readonly) {
     Light lights[];
 }
 
-STORAGE_BUFFER(lightIndicesBuffers, "readonly") {
+STORAGE_BUFFER(lightIndicesBuffers, readonly) {
     uint lightIndices[];
 }
 

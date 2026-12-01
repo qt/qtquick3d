@@ -16,15 +16,15 @@ struct Light
     vec4 intensity;
 };
 
-STORAGE_BUFFER(clusterBuffers, "readonly") {
+STORAGE_BUFFER(clusterBuffers, readonly) {
     Cluster clusters[];
 }
 
-STORAGE_BUFFER(lightBuffers, "readonly") {
+STORAGE_BUFFER(lightBuffers, readonly) {
     Light lights[];
 }
 
-STORAGE_BUFFER(lightIndicesBuffers, "writeonly") {
+STORAGE_BUFFER(lightIndicesBuffers, writeonly) {
     uint lightIndices[];
 }
 

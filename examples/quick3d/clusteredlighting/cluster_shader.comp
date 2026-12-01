@@ -9,7 +9,7 @@ struct Cluster
     vec4 maxPoint;
 };
 
-STORAGE_BUFFER(clusterBuffer, "writeonly") {
+STORAGE_BUFFER(clusterBuffer, writeonly) {
     Cluster clusters[];
 }
 

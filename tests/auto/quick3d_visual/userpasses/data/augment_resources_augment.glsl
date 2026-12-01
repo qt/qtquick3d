@@ -10,11 +10,11 @@
 // augment_resources_fill.comp wrote, red otherwise. That distinguishes an
 // unbound resource (reads as zero) from a correctly bound one.
 
-STORAGE_BUFFER(checkBuffer, "readonly") {
+STORAGE_BUFFER(checkBuffer, readonly) {
     vec4 values[];
 }
 
-SHADER_IMAGE("rgba8", checkImage, image2D, "readonly");
+SHADER_IMAGE(rgba8, checkImage, image2D, readonly);
 
 void MAIN_FRAGMENT_AUGMENT()
 {

@@ -1441,191 +1441,206 @@ bool processMetadata(QList<QSSGBaseTypeProperty> &props,
                      QByteArrayList &stageMetadata,
                      QByteArray &shaderData)
 {
-    static const QRegularExpression storageBufferRe(
-        QStringLiteral(
-            R"(\bSTORAGE_BUFFER\s*\(\s*(?<name>\w+)\s*,\s*"(?<qualifier>[^"]*)\"\s*\)\s*\{)"
-        )
-    );
-    static const QRegularExpression shaderImageRe(
-        QStringLiteral(
-            R"(\bSHADER_IMAGE\s*\(\s*)"
-            R"("(?<format>\w+)\"\s*,\s*)"
-            R"((?<name>\w+)\s*,\s*)"
-            R"((?<type>[iu]?image(?:1D|2D|3D|Cube|2DRect|1DArray|2DArray|CubeArray|Buffer|2DMS|2DMSArray))\s*,\s*)"
-            R"("(?<qualifier>[^"]*)\"\s*)"
-            R"(\)\s*;)"
-        )
-    );
-    // Blanks out comments, keeping the length and the line breaks, so that the
-    // declarations are looked up in the code only, at the same offsets.
-    const auto withoutComments = [](const QString &str) -> QString {
-        QString result = str;
-        for (qsizetype i = 0, size = result.size(); i < size; ++i) {
-            if (result[i] == u'"') {
-                for (++i; i < size && result[i] != u'"' && result[i] != u'\n'; ++i) {
-                    if (result[i] == u'\\')
-                        ++i;
-                }
-            } else if (result[i] == u'/' && i + 1 < size && result[i + 1] == u'/') {
-                for (; i < size && result[i] != u'\n'; ++i)
-                    result[i] = u' ';
-            } else if (result[i] == u'/' && i + 1 < size && result[i + 1] == u'*') {
-                const qsizetype commentEnd = result.indexOf(u"*/", i + 2);
-                const qsizetype end = commentEnd < 0 ? size : commentEnd + 2;
-                for (; i < end; ++i) {
-                    if (result[i] != u'\n')
-                        result[i] = u' ';
-                }
-                --i;
-            }
-        }
-        return result;
+    using Tokenizer = QSSGShaderTokenizer;
+    Tokenizer tok;
+    tok.initialize(shaderData.constData());
+
+    // Like any other interface block, a declaration may end with a ';', which goes
+    // together with it. Without one, the whitespace after the declaration is kept.
+    const auto declarationEnd = [](const char *pos) {
+        const char *p = pos;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v')
+            ++p;
+        return *p == ';' ? p + 1 : pos;
     };
 
-    QString temp = QString::fromUtf8(shaderData);
-    QString code = withoutComments(temp);
-    QRegularExpressionMatchIterator mit = storageBufferRe.globalMatch(code);
-    QList<int> replacements;
-    QStringList repStrs;
-    QStringList nameList;
+    QList<qsizetype> replacements;
+    QByteArrayList repStrs;
+    QByteArrayList nameList;
+    // Buffers are listed before images, as they were before the tokenizer.
+    QByteArrayList imageMetadata;
 
-    const auto findEndBrace = [](const QString &str, int pos) -> int {
-        auto iter = str.cbegin() + pos;
-        int nestingCount = 0;
-        while (iter != str.cend()) {
-            if (*iter == u'{') {
-                ++nestingCount;
-            } else if (*iter == u'}') {
-                if (nestingCount == 0) {
-                    return iter - str.begin() + 1;
-                } else {
-                    --nestingCount;
+    for (Tokenizer::Token t = tok.next(); t != Tokenizer::Token_EOF; t = tok.next()) {
+        if (t != Tokenizer::Token_Identifier)
+            continue;
+
+        const QByteArrayView id(tok.identifier, tok.pos - tok.identifier);
+        if (id != "STORAGE_BUFFER" && id != "SHADER_IMAGE")
+            continue;
+
+        const char *begin = tok.identifier;
+
+        // The arguments are separated by commas. The leading ones (the buffer name;
+        // the image format, name and type) are one identifier each, while the
+        // memory qualifiers after them may be separated by commas or spaces:
+        //     SHADER_IMAGE(rgba8, img, image2D, coherent readonly)
+        // Anything else, such as quotes, is malformed.
+        bool inParams = false;
+        bool closed = false;
+        bool wellFormed = true;
+        QList<QByteArrayList> args(1);
+        const char *tokenStart = tok.pos;
+        for (t = tok.next(); t != Tokenizer::Token_EOF; tokenStart = tok.pos, t = tok.next()) {
+            if (t == Tokenizer::Token_Comment)
+                continue;
+            if (!inParams) {
+                // Not a declaration, e.g. #ifdef SHADER_IMAGE: leave it alone, and
+                // give the token back, as it may be the next declaration.
+                if (t != Tokenizer::Token_OpenParen) {
+                    tok.pos = tokenStart;
+                    break;
+                }
+                inParams = true;
+            } else if (t == Tokenizer::Token_CloseParen) {
+                closed = true;
+                break;
+            } else if (t == Tokenizer::Token_Identifier) {
+                args.last().append(QByteArray(tok.identifier, tok.pos - tok.identifier));
+            } else if (t == Tokenizer::Token_Unspecified && tok.pos[-1] == ',') {
+                args.emplaceBack();
+            } else {
+                wellFormed = false;
+                break;
+            }
+        }
+        if (!inParams)
+            continue;
+        // No arguments at all is reported below as missing ones.
+        if (args.size() == 1 && args.first().isEmpty())
+            args.clear();
+        const qsizetype singleArgs = id == "STORAGE_BUFFER" ? 1 : 3;
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            if (args[i].isEmpty() || (i < singleArgs && args[i].size() != 1))
+                wellFormed = false;
+        }
+        if (!closed || !wellFormed) {
+            qWarning("Malformed %s macro", id.toByteArray().constData());
+            return false;
+        }
+        QByteArrayList params;
+        for (const QByteArrayList &arg : std::as_const(args))
+            params.append(arg);
+        if (id == "STORAGE_BUFFER") {
+            if (params.size() < 1) {
+                qWarning("STORAGE_BUFFER is missing the buffer name");
+                return false;
+            }
+            const auto name = params[0];
+            if (nameList.contains(name)) {
+                qWarning() << "Duplicate name found: " << name;
+                return false;
+            }
+            nameList.append(name);
+            // find the begin and end braces
+            const char *braceBegin = nullptr;
+            const char *braceEnd = nullptr;
+            int nesting = 0;
+            for (t = tok.next(); t != Tokenizer::Token_EOF; t = tok.next()) {
+                if (t == Tokenizer::Token_OpenBrace) {
+                    if (nesting == 0)
+                        braceBegin = tok.pos;
+                    nesting++;
+                } else if (t == Tokenizer::Token_CloseBrace) {
+                    nesting--;
+                    if (nesting == 0) {
+                        braceEnd = tok.pos;
+                        break;
+                    }
+                } else if (nesting == 0 && t != Tokenizer::Token_Comment) {
+                    // Only comments may come between the arguments and the block.
+                    qWarning("STORAGE_BUFFER is missing data type declaration.");
+                    return false;
                 }
             }
-            ++iter;
-        }
-        return -1;
-    };
-    // These images and buffers need to be replaced to where the declaration
-    // is located so that the user defined types are declared before buffer.
-    // Images are replaced in place as well, so that the declaration keeps its
-    // original position in the shader source.
-    // Note that the expressions above are matched against the raw shader
-    // source, before any preprocessing takes place: the format and the memory
-    // qualifiers must be written as literal strings and the name as a plain
-    // identifier, e.g.
-    //     SHADER_IMAGE("rgba8", imageName, image2D, "readonly");
-    // A #define'd format is therefore not recognized, and could not be
-    // supported anyway, since the format is compared for equality against the
-    // one the frontend property provides (see below).
-    while (mit.hasNext()) {
-        QRegularExpressionMatch mm = mit.next();
-        QString name  = mm.captured("name");
-        QString qualifiers = mm.captured("qualifier").trimmed();
-        if (nameList.contains(name)) {
-            qWarning() << "Duplicate name found: " << name;
-            return false;
-        }
-        nameList.append(name);
-        int begin = mm.capturedStart(0);
-        int end = mm.capturedEnd(0);
-        int braceBegin = end;
-        end = findEndBrace(code, end);
-        if (end == -1) {
-            qWarning() << "Unable to find end brace for " << name;
-            return false;
-        }
-        QString body = temp.mid(braceBegin, end - braceBegin - 1).trimmed();
-        // Like any other interface block, the declaration may end with a ';'.
-        int afterBlock = end;
-        while (afterBlock < code.size() && code[afterBlock].isSpace())
-            ++afterBlock;
-        if (afterBlock < code.size() && code[afterBlock] == u';')
-            end = afterBlock + 1;
-        replacements.append(begin);
-        replacements.append(end);
-        repStrs.append("@" + name + "@"); // mark where the image needs to be replaced
-        auto n = name.toUtf8();
-        const qsizetype mtIndex = findMetadata("buffer", metadata, n);
-        const qsizetype propIndex = findProperty(props, n);
-        if (mtIndex >= 0 && propIndex >= 0) {
-            QSSGShaderBuffer sbuf(props[propIndex].value.value<QSSGShaderBuffer>());
-            if (!QSSGBaseTypeHelpers::parseMemoryQualifiers(qualifiers.toUtf8(), sbuf.qualifiers)) {
-                qWarning() << "Invalid qualifiers for " << name;
+            if (!braceBegin || !braceEnd) {
+                qWarning("STORAGE_BUFFER unable to find type declaration.");
                 return false;
             }
-            sbuf.dataType = body.toUtf8();
-            stageMetadata.append("buffer");
-            stageMetadata.append(sbuf.dataType);
-            stageMetadata.append(props[propIndex].name);
-            stageMetadata.append(QSSGBaseTypeHelpers::toString(sbuf.qualifiers));
-            props[propIndex].value = QVariant::fromValue(sbuf);
+            QByteArray body = QByteArray(braceBegin, braceEnd - braceBegin - 1).trimmed();
+            const char *end = declarationEnd(tok.pos);
+            replacements.append(begin - shaderData.constData());
+            replacements.append(end - shaderData.constData());
+            repStrs.append("@" + name + "@"); // mark where the buffer needs to be replaced
+            const qsizetype mtIndex = findMetadata("buffer", metadata, name);
+            const qsizetype propIndex = findProperty(props, name);
+            if (mtIndex >= 0 && propIndex >= 0) {
+                QSSGShaderBuffer sbuf(props[propIndex].value.value<QSSGShaderBuffer>());
+                const QByteArray qualifiers = params.sliced(1).join(' ');
+                if (!QSSGBaseTypeHelpers::parseMemoryQualifiers(qualifiers, sbuf.qualifiers)) {
+                    qWarning() << "Invalid qualifiers for " << name;
+                    return false;
+                }
+                sbuf.dataType = body;
+                stageMetadata.append("buffer");
+                stageMetadata.append(sbuf.dataType);
+                stageMetadata.append(props[propIndex].name);
+                stageMetadata.append(QSSGBaseTypeHelpers::toString(sbuf.qualifiers));
+                props[propIndex].value = QVariant::fromValue(sbuf);
+            } else {
+                qWarning() << "Unable to find matching buffer or property for " << name;
+                return false;
+            }
         } else {
-            qWarning() << "Unable to find matching buffer or property for " << name;
-            return false;
+            // SHADER_IMAGE
+            if (params.size() < 3) {
+                qWarning("SHADER_IMAGE needs a format, a name and an image type");
+                return false;
+            }
+            const auto format = params[0];
+            const auto name = params[1];
+            const auto type = params[2];
+            const char *end = declarationEnd(tok.pos);
+
+            if (nameList.contains(name)) {
+                qWarning() << "Duplicate name found: " << name;
+                return false;
+            }
+            nameList.append(name);
+            replacements.append(begin - shaderData.constData());
+            replacements.append(end - shaderData.constData());
+            repStrs.append("@" + name + "@"); // mark where the image needs to be replaced
+            const qsizetype mtIndex = findMetadata("image", metadata, name);
+            const qsizetype propIndex = findProperty(props, name);
+            if (mtIndex >= 0 && propIndex >= 0) {
+                QSSGShaderImage simg(props[propIndex].value.value<QSSGShaderImage>());
+                const QByteArray qualifiers = params.sliced(3).join(' ');
+                if (!QSSGBaseTypeHelpers::parseMemoryQualifiers(qualifiers, simg.qualifiers)) {
+                    qWarning() << "Invalid qualifiers for " << name;
+                    return false;
+                }
+                simg.format = format;
+                simg.imageType = type;
+                props[propIndex].value = QVariant::fromValue(simg);
+                if (metadata[4*mtIndex+1] != simg.format) {
+                    qWarning() << "Shader image format doesn't match format in shader: " << simg.format;
+                    return false;
+                }
+                // The image type the frontend expects from the image's shape and format.
+                const QByteArray &expectedType = metadata[4*mtIndex+3];
+                if (!expectedType.isEmpty() && expectedType != simg.imageType) {
+                    qWarning() << "Shader image type doesn't match type in shader: " << simg.imageType
+                               << ", expected " << expectedType;
+                    return false;
+                }
+                imageMetadata.append(simg.imageType);
+                imageMetadata.append(simg.format);
+                imageMetadata.append(props[propIndex].name);
+                imageMetadata.append(QSSGBaseTypeHelpers::toString(simg.qualifiers));
+            } else {
+                qWarning() << "Unable to find matching image or property for " << name;
+                return false;
+            }
         }
     }
+
+    stageMetadata.append(imageMetadata);
+
     for (int i = 0; i < replacements.size() / 2; i++) {
         int idx = (replacements.size() / 2) - i - 1;
-        temp.replace(replacements[2*idx], replacements[2*idx+1] - replacements[2*idx], repStrs[idx]);
+        shaderData.replace(replacements[2*idx],
+                           replacements[2*idx+1] - replacements[2*idx], repStrs[idx]);
     }
-    replacements.clear();
-    repStrs.clear();
-    code = withoutComments(temp);
-    mit = shaderImageRe.globalMatch(code);
-    while (mit.hasNext()) {
-        QRegularExpressionMatch mm = mit.next();
-        QString format  = mm.captured("format");
-        QString name = mm.captured("name");
-        QString type  = mm.captured("type");
-        QString qualifiers = mm.captured("qualifier").trimmed();
-        if (nameList.contains(name)) {
-            qWarning() << "Duplicate name found: " << name;
-            return false;
-        }
-        nameList.append(name);
-        int begin = mm.capturedStart(0);
-        int end = mm.capturedEnd(0);
-        replacements.append(begin);
-        replacements.append(end);
-        repStrs.append("@" + name + "@"); // mark where the image needs to be replaced
-        auto n = name.toUtf8();
-        const qsizetype mtIndex = findMetadata("image", metadata, n);
-        const qsizetype propIndex = findProperty(props, n);
-        if (mtIndex >= 0 && propIndex >= 0) {
-            QSSGShaderImage simg(props[propIndex].value.value<QSSGShaderImage>());
-            if (!QSSGBaseTypeHelpers::parseMemoryQualifiers(qualifiers.toUtf8(), simg.qualifiers)) {
-                qWarning() << "Invalid qualifiers for " << name;
-                return false;
-            }
-            simg.format = format.toUtf8();
-            simg.imageType = type.toUtf8();
-            props[propIndex].value = QVariant::fromValue(simg);
-            if (metadata[4*mtIndex+1] != simg.format) {
-                qWarning() << "Shader image format doesn't match format in shader: " << simg.format;
-                return false;
-            }
-            // The image type the frontend expects from the image's shape and format.
-            const QByteArray &expectedType = metadata[4*mtIndex+3];
-            if (!expectedType.isEmpty() && expectedType != simg.imageType) {
-                qWarning() << "Shader image type doesn't match type in shader: " << simg.imageType
-                           << ", expected " << expectedType;
-                return false;
-            }
-            stageMetadata.append(simg.imageType);
-            stageMetadata.append(simg.format);
-            stageMetadata.append(props[propIndex].name);
-            stageMetadata.append(QSSGBaseTypeHelpers::toString(simg.qualifiers));
-        } else {
-            qWarning() << "Unable to find matching image or property for " << name;
-            return false;
-        }
-    }
-    for (int i = 0; i < replacements.size() / 2; i++) {
-        int idx = (replacements.size() / 2) - i - 1;
-        temp.replace(replacements[2*idx], replacements[2*idx+1] - replacements[2*idx], repStrs[idx]);
-    }
-    shaderData = temp.toUtf8();
+
     return true;
 }
 

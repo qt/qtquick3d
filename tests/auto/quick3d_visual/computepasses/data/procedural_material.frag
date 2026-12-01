@@ -12,7 +12,7 @@
 
 VARYING vec2 vUV0;
 
-SHADER_IMAGE("rgba8", proceduralImage, image2D, "readonly");
+SHADER_IMAGE(rgba8, proceduralImage, image2D, readonly);
 
 void MAIN()
 {

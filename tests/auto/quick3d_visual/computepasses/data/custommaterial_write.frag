@@ -18,11 +18,11 @@
 // passes alike. A failure here may therefore indicate a backend limitation
 // rather than an engine bug.
 
-STORAGE_BUFFER(counterBuffer, "coherent restrict") {
+STORAGE_BUFFER(counterBuffer, coherent restrict) {
     uint counter[];
 }
 
-SHADER_IMAGE("rgba8", markerImage, image2D, "writeonly");
+SHADER_IMAGE(rgba8, markerImage, image2D, writeonly);
 
 void MAIN()
 {

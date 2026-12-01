@@ -5,7 +5,7 @@
 
 layout(local_size_x = 1) in;
 
-STORAGE_BUFFER(args, "writeonly") {
+STORAGE_BUFFER(args, writeonly) {
     uint words[];
 }
 

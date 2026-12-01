@@ -1181,11 +1181,11 @@ is injected into the material's generated \c{main()}.
 
 \badcode
 // tint_augment.glsl -- declarations at file scope, next to any helper functions
-STORAGE_BUFFER(tintBuffer, "readonly") {
+STORAGE_BUFFER(tintBuffer, readonly) {
     vec4 tints[];
 }
 
-SHADER_IMAGE("rgba8", maskImage, image2D, "readonly");
+SHADER_IMAGE(rgba8, maskImage, image2D, readonly);
 
 void MAIN_FRAGMENT_AUGMENT()
 {

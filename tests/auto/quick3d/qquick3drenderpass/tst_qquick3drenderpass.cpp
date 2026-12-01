@@ -58,7 +58,7 @@ const QSSGBaseTypeProperty *findUniform(const QSSGUserShaderAugmentation &augmen
 QByteArray imageAugmentShader()
 {
     return QByteArrayLiteral(R"(
-SHADER_IMAGE("rgba8", myImage, image2D, "readonly");
+SHADER_IMAGE(rgba8, myImage, image2D, readonly);
 
 void MAIN_FRAGMENT_AUGMENT()
 {
@@ -131,6 +131,12 @@ private slots:
     void testProcessMetadataBufferBody();
     void testProcessMetadataImageType_data();
     void testProcessMetadataImageType();
+    void testProcessMetadataSyntax_data();
+    void testProcessMetadataSyntax();
+    void testProcessMetadataMalformed_data();
+    void testProcessMetadataMalformed();
+    void testProcessMetadataBareIdentifier_data();
+    void testProcessMetadataBareIdentifier();
 };
 
 void tst_QQuick3DRenderPass::testContentLayer()
@@ -999,13 +1005,13 @@ void tst_QQuick3DRenderPass::testProcessMetadataIgnoresComments()
 {
     MetadataInput input = metadataInput();
     QByteArrayList stageMetadata;
-    QByteArray shader(R"(// STORAGE_BUFFER(values, "readonly") { float old[]; };
-// SHADER_IMAGE("rgba8", img, image2D, "writeonly");
+    QByteArray shader(R"(// STORAGE_BUFFER(values, readonly) { float old[]; };
+// SHADER_IMAGE(rgba8, img, image2D, writeonly);
 /*
-SHADER_IMAGE("rgba8", img, image3D, "writeonly");
+SHADER_IMAGE(rgba8, img, image3D, writeonly);
 */
-STORAGE_BUFFER(values, "readonly") { vec4 data[]; };
-SHADER_IMAGE("rgba8", img, image2D, "readonly");
+STORAGE_BUFFER(values, readonly) { vec4 data[]; };
+SHADER_IMAGE(rgba8, img, image2D, readonly);
 void main() { }
 )");
 
@@ -1013,9 +1019,9 @@ void main() { }
 
     // The comments are left as they are, and only the real declarations are
     // replaced by markers.
-    QVERIFY(shader.contains(R"(// STORAGE_BUFFER(values, "readonly") { float old[]; };)"));
-    QVERIFY(shader.contains(R"(// SHADER_IMAGE("rgba8", img, image2D, "writeonly");)"));
-    QVERIFY(shader.contains(R"(SHADER_IMAGE("rgba8", img, image3D, "writeonly");)"));
+    QVERIFY(shader.contains(R"(// STORAGE_BUFFER(values, readonly) { float old[]; };)"));
+    QVERIFY(shader.contains(R"(// SHADER_IMAGE(rgba8, img, image2D, writeonly);)"));
+    QVERIFY(shader.contains(R"(SHADER_IMAGE(rgba8, img, image3D, writeonly);)"));
     QCOMPARE(shader.count("@values@"), 1);
     QCOMPARE(shader.count("@img@"), 1);
 
@@ -1035,9 +1041,9 @@ void tst_QQuick3DRenderPass::testProcessMetadataBlockCommentedDeclaration()
 {
     MetadataInput input = metadataInput();
     QByteArrayList stageMetadata;
-    const QByteArray commented(R"(/* SHADER_IMAGE("rgba8", img, image2D, "readonly"); */)");
+    const QByteArray commented(R"(/* SHADER_IMAGE(rgba8, img, image2D, readonly); */)");
     QByteArray shader = commented + R"(
-STORAGE_BUFFER(values, "") { vec4 data[]; };
+STORAGE_BUFFER(values) { vec4 data[]; };
 void main() { }
 )";
 
@@ -1063,32 +1069,32 @@ void tst_QQuick3DRenderPass::testProcessMetadataBufferBody_data()
     QTest::addColumn<QByteArray>("result");
 
     QTest::newRow("semicolon")
-        << QByteArray(R"(STORAGE_BUFFER(values, "") { vec4 data[]; };
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[]; };
 float x;)")
         << QByteArray("vec4 data[];")
         << QByteArray(R"(@values@
 float x;)");
-    QTest::newRow("no semicolon")
-        << QByteArray(R"(STORAGE_BUFFER(values, "") { vec4 data[]; }
+    QTest::newRow("no_semicolon")
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[]; }
 float x;)")
         << QByteArray("vec4 data[];")
         << QByteArray(R"(@values@
 float x;)");
-    QTest::newRow("semicolon on the next line")
-        << QByteArray(R"(STORAGE_BUFFER(values, "") { vec4 data[]; }
+    QTest::newRow("semicolon_on_the_next_line")
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[]; }
     ;
 float x;)")
         << QByteArray("vec4 data[];")
         << QByteArray(R"(@values@
 float x;)");
-    QTest::newRow("brace in block comment")
-        << QByteArray(R"(STORAGE_BUFFER(values, "") { vec4 data[]; /* } */ };
+    QTest::newRow("brace_in_block_comment")
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[]; /* } */ };
 float x;)")
         << QByteArray("vec4 data[]; /* } */")
         << QByteArray(R"(@values@
 float x;)");
-    QTest::newRow("brace in line comment")
-        << QByteArray(R"(STORAGE_BUFFER(values, "") {
+    QTest::newRow("brace_in_line_comment")
+        << QByteArray(R"(STORAGE_BUFFER(values) {
     vec4 data[]; // }
 };
 float x;)")
@@ -1119,10 +1125,10 @@ void tst_QQuick3DRenderPass::testProcessMetadataImageType_data()
     QTest::addColumn<QByteArray>("declaration");
     QTest::addColumn<bool>("accepted");
 
-    QTest::newRow("matching") << QByteArray(R"(SHADER_IMAGE("rgba8", img, image2D, "readonly");)") << true;
-    QTest::newRow("other shape") << QByteArray(R"(SHADER_IMAGE("rgba8", img, image3D, "readonly");)") << false;
-    QTest::newRow("integer type") << QByteArray(R"(SHADER_IMAGE("rgba8", img, uimage2D, "readonly");)") << false;
-    QTest::newRow("other format") << QByteArray(R"(SHADER_IMAGE("r32f", img, image2D, "readonly");)") << false;
+    QTest::newRow("matching") << QByteArray(R"(SHADER_IMAGE(rgba8, img, image2D, readonly);)") << true;
+    QTest::newRow("other_shape") << QByteArray(R"(SHADER_IMAGE(rgba8, img, image3D, readonly);)") << false;
+    QTest::newRow("integer_type") << QByteArray(R"(SHADER_IMAGE(rgba8, img, uimage2D, readonly);)") << false;
+    QTest::newRow("other_format") << QByteArray(R"(SHADER_IMAGE(r32f, img, image2D, readonly);)") << false;
 }
 
 void tst_QQuick3DRenderPass::testProcessMetadataImageType()
@@ -1132,7 +1138,7 @@ void tst_QQuick3DRenderPass::testProcessMetadataImageType()
 
     MetadataInput input = metadataInput();
     QByteArrayList stageMetadata;
-    QByteArray shader = R"(STORAGE_BUFFER(values, "readonly") { vec4 data[]; };
+    QByteArray shader = R"(STORAGE_BUFFER(values, readonly) { vec4 data[]; };
 )" + declaration + R"(
 void main() { }
 )";
@@ -1140,6 +1146,188 @@ void main() { }
     if (!accepted)
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("doesn't match")));
     QCOMPARE(processMetadata(input.props, input.metadata, stageMetadata, shader), accepted);
+}
+
+// The qualifiers and the ';' after the declarations are optional. Buffers are
+// listed in the metadata before images, whatever their order in the source.
+void tst_QQuick3DRenderPass::testProcessMetadataSyntax_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<QByteArray>("result");
+    // The qualifiers as listed in the stage metadata, in canonical order
+    QTest::addColumn<QByteArray>("bufferQualifiers");
+    QTest::addColumn<QByteArray>("imageQualifiers");
+
+    QTest::newRow("basic")
+        << QByteArray(R"(STORAGE_BUFFER(values, readonly) { vec4 data[]; };
+SHADER_IMAGE(rgba8, img, image2D, readonly);
+float x;)")
+        << QByteArray(R"(@values@
+@img@
+float x;)")
+        << QByteArray("readonly") << QByteArray("readonly");
+    QTest::newRow("space_separated_qualifiers")
+        << QByteArray(R"(STORAGE_BUFFER(values, coherent readonly) { vec4 data[]; };
+SHADER_IMAGE(rgba8, img, image2D, restrict writeonly);
+float x;)")
+        << QByteArray(R"(@values@
+@img@
+float x;)")
+        << QByteArray("readonly coherent") << QByteArray("writeonly restrict");
+    QTest::newRow("comma_separated_qualifiers")
+        << QByteArray(R"(STORAGE_BUFFER(values, coherent, readonly) { vec4 data[]; };
+SHADER_IMAGE(rgba8, img, image2D, restrict, volatile, writeonly);
+float x;)")
+        << QByteArray(R"(@values@
+@img@
+float x;)")
+        << QByteArray("readonly coherent") << QByteArray("writeonly volatile restrict");
+    QTest::newRow("no_qualifiers_or_semicolons")
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[]; }
+SHADER_IMAGE(rgba8, img, image2D)
+float x;)")
+        << QByteArray(R"(@values@
+@img@
+float x;)")
+        << QByteArray() << QByteArray();
+    QTest::newRow("image_first")
+        << QByteArray(R"(SHADER_IMAGE(rgba8, img, image2D, readonly);
+STORAGE_BUFFER(values, readonly) { vec4 data[]; };
+float x;)")
+        << QByteArray(R"(@img@
+@values@
+float x;)")
+        << QByteArray("readonly") << QByteArray("readonly");
+    QTest::newRow("comments_in_the_declaration")
+        << QByteArray(R"(STORAGE_BUFFER /* a */ (values /* b */) /* c */ { vec4 data[]; };
+float x;)")
+        << QByteArray(R"(@values@
+float x;)")
+        << QByteArray() << QByteArray();
+}
+
+void tst_QQuick3DRenderPass::testProcessMetadataSyntax()
+{
+    QFETCH(QByteArray, source);
+    QFETCH(QByteArray, result);
+    QFETCH(QByteArray, bufferQualifiers);
+    QFETCH(QByteArray, imageQualifiers);
+
+    MetadataInput input = metadataInput();
+    QByteArrayList stageMetadata;
+    QByteArray shader = source;
+
+    QVERIFY(processMetadata(input.props, input.metadata, stageMetadata, shader));
+    QCOMPARE(shader, result);
+    QCOMPARE(input.props[0].value.value<QSSGShaderBuffer>().dataType, QByteArray("vec4 data[];"));
+    QVERIFY(stageMetadata.size() >= 4);
+    QCOMPARE(stageMetadata.at(0), QByteArray("buffer"));
+    QCOMPARE(stageMetadata.at(2), QByteArray("values"));
+    QCOMPARE(stageMetadata.at(3), bufferQualifiers);
+    if (stageMetadata.size() > 4) {
+        QCOMPARE(stageMetadata.size(), 8);
+        QCOMPARE(stageMetadata.at(4), QByteArray("image2D"));
+        QCOMPARE(stageMetadata.at(5), QByteArray("rgba8"));
+        QCOMPARE(stageMetadata.at(6), QByteArray("img"));
+        QCOMPARE(stageMetadata.at(7), imageQualifiers);
+    }
+}
+
+void tst_QQuick3DRenderPass::testProcessMetadataMalformed_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<QString>("warning");
+
+    QTest::newRow("missing_close_paren")
+        << QByteArray(R"(STORAGE_BUFFER(values { vec4 data[]; };)")
+        << QStringLiteral("Malformed STORAGE_BUFFER macro");
+    QTest::newRow("quoted_qualifier")
+        << QByteArray(R"(STORAGE_BUFFER(values, "readonly") { vec4 data[]; };)")
+        << QStringLiteral("Malformed STORAGE_BUFFER macro");
+    QTest::newRow("quoted_format")
+        << QByteArray(R"(SHADER_IMAGE("rgba8", img, image2D, readonly);)")
+        << QStringLiteral("Malformed SHADER_IMAGE macro");
+    QTest::newRow("missing_commas")
+        << QByteArray(R"(SHADER_IMAGE(rgba8 img image2D);)")
+        << QStringLiteral("Malformed SHADER_IMAGE macro");
+    QTest::newRow("qualifier_without_comma")
+        << QByteArray(R"(STORAGE_BUFFER(values readonly) { vec4 data[]; };)")
+        << QStringLiteral("Malformed STORAGE_BUFFER macro");
+    QTest::newRow("operator_between_arguments")
+        << QByteArray(R"(SHADER_IMAGE(rgba8 + img, image2D);)")
+        << QStringLiteral("Malformed SHADER_IMAGE macro");
+    QTest::newRow("value_argument")
+        << QByteArray(R"(SHADER_IMAGE(rgba8, img, image2D, 1);)")
+        << QStringLiteral("Malformed SHADER_IMAGE macro");
+    QTest::newRow("empty_argument")
+        << QByteArray(R"(STORAGE_BUFFER(values,, readonly) { vec4 data[]; };)")
+        << QStringLiteral("Malformed STORAGE_BUFFER macro");
+    QTest::newRow("trailing_comma")
+        << QByteArray(R"(SHADER_IMAGE(rgba8, img, image2D,);)")
+        << QStringLiteral("Malformed SHADER_IMAGE macro");
+    QTest::newRow("missing_buffer_name")
+        << QByteArray("STORAGE_BUFFER() { vec4 data[]; };")
+        << QStringLiteral("STORAGE_BUFFER is missing the buffer name");
+    QTest::newRow("too_few_image_arguments")
+        << QByteArray(R"(SHADER_IMAGE(rgba8, img);)")
+        << QStringLiteral("SHADER_IMAGE needs a format, a name and an image type");
+    QTest::newRow("tokens_before_the_block")
+        << QByteArray(R"(STORAGE_BUFFER(values) float { vec4 data[]; };)")
+        << QStringLiteral("STORAGE_BUFFER is missing data type declaration.");
+    QTest::newRow("missing_block")
+        << QByteArray(R"(STORAGE_BUFFER(values);)")
+        << QStringLiteral("STORAGE_BUFFER is missing data type declaration.");
+    QTest::newRow("unterminated_block")
+        << QByteArray(R"(STORAGE_BUFFER(values) { vec4 data[];)")
+        << QStringLiteral("STORAGE_BUFFER unable to find type declaration.");
+}
+
+void tst_QQuick3DRenderPass::testProcessMetadataMalformed()
+{
+    QFETCH(QByteArray, source);
+    QFETCH(QString, warning);
+
+    MetadataInput input = metadataInput();
+    QByteArrayList stageMetadata;
+    QByteArray shader = source;
+
+    QTest::ignoreMessage(QtWarningMsg, qPrintable(warning));
+    QVERIFY(!processMetadata(input.props, input.metadata, stageMetadata, shader));
+}
+
+// A macro name that is not followed by '(' is not a declaration.
+void tst_QQuick3DRenderPass::testProcessMetadataBareIdentifier_data()
+{
+    QTest::addColumn<QByteArray>("source");
+
+    QTest::newRow("ifdef")
+        << QByteArray("#ifdef SHADER_IMAGE\nfloat x;\n#endif\n");
+    QTest::newRow("if_defined")
+        << QByteArray("#if defined(STORAGE_BUFFER)\nfloat x;\n#endif\n");
+    QTest::newRow("no_arguments")
+        << QByteArray("SHADER_IMAGE img;");
+    QTest::newRow("at_end")
+        << QByteArray("float x;\nSTORAGE_BUFFER");
+}
+
+void tst_QQuick3DRenderPass::testProcessMetadataBareIdentifier()
+{
+    QFETCH(QByteArray, source);
+
+    MetadataInput input = metadataInput();
+    QByteArrayList stageMetadata;
+    QByteArray shader = source;
+
+    QTest::failOnWarning();
+    QVERIFY(processMetadata(input.props, input.metadata, stageMetadata, shader));
+    QCOMPARE(shader, source);
+    QVERIFY(stageMetadata.isEmpty());
+
+    // A declaration after the bare identifier is still found.
+    shader = source + "\nSTORAGE_BUFFER(values) { vec4 data[]; };\n";
+    QVERIFY(processMetadata(input.props, input.metadata, stageMetadata, shader));
+    QCOMPARE(shader, source + "\n@values@\n");
+    QCOMPARE(stageMetadata.value(2), QByteArray("values"));
 }
 
 QTEST_MAIN(tst_QQuick3DRenderPass)

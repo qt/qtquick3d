@@ -3,7 +3,7 @@
 
 layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-SHADER_IMAGE("rgba32f", froxelTexture, image3D, "writeonly");
+SHADER_IMAGE(rgba32f, froxelTexture, image3D, writeonly);
 
 bool isInsideFroxel(ivec3 coord) {
     return coord.x >= 0 && coord.x < int(gridDimensions.x) &&

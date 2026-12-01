@@ -5,7 +5,7 @@
 // negative). Otherwise sets it to 99, which no check expects.
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
-STORAGE_BUFFER(counters, "coherent") {
+STORAGE_BUFFER(counters, coherent) {
     uint count[];
 }
 

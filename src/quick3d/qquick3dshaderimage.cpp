@@ -45,7 +45,7 @@ QT_BEGIN_NAMESPACE
     above), and is then used like a regular GLSL image variable:
 
     \badcode
-    SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+    SHADER_IMAGE(rgba8, targetImage, image2D, writeonly);
 
     void main() {
         imageStore(targetImage, ivec2(gl_GlobalInvocationID.xy), vec4(1.0, 0.0, 0.0, 1.0));
@@ -53,18 +53,19 @@ QT_BEGIN_NAMESPACE
     \endcode
 
     The first argument to \c SHADER_IMAGE is the GLSL image format (such as
-    \c{"rgba8"} or \c{"r32ui"}), which must match the ShaderImage's
+    \c rgba8 or \c r32ui), which must match the ShaderImage's
     \l format. The third argument is the GLSL image type, which must match
     the ShaderImage's \l shape, with an \c i or \c u prefix for an integer
     \l format (for example \c image2D, or \c uimage3D for a three-dimensional
     image in an unsigned integer format). A ShaderImage whose format or shape
     does not match the declaration is reported with a warning, and the shader
     cannot be used; this also applies when the format or the shape changes
-    later. The last argument is a memory qualifier string
-    made up of any combination of \c readonly, \c writeonly, \c coherent,
-    \c volatile, and \c restrict, matching the GLSL memory qualifiers of the
-    same names; an empty string means implicit read-write access. Any other
-    word is rejected with a warning, and the shader cannot be used.
+    later. The image type can be followed by any combination of the memory
+    qualifiers \c readonly, \c writeonly, \c coherent, \c volatile, and
+    \c restrict, separated by spaces or commas, matching the GLSL memory
+    qualifiers of the same names. Without qualifiers, the image has implicit
+    read-write access. Any other word is rejected with a warning, and the
+    shader cannot be used. The semicolon after the declaration is optional.
 
     \note On OpenGL ES, implicit read-write access is only allowed for the
     \c r32f, \c r32i, and \c r32ui formats. An image in any other format has
@@ -73,14 +74,13 @@ QT_BEGIN_NAMESPACE
     ES either; see \l format.
 
     The declaration is recognized by scanning the shader source before
-    any preprocessing takes place. The format and the memory qualifiers must
-    therefore be written as literal strings, and the name as a plain
-    identifier; a \c{#define}'d format is not recognized. Each name can be
-    declared only once in a shader, even in different preprocessor branches,
-    and its format must match the \l format property. Declarations inside
-    comments are ignored. A declaration that
-    does not follow this form is left in the shader source unprocessed,
-    which typically shows up as a shader compilation error.
+    any preprocessing takes place. The format, the name, the image type and
+    the memory qualifiers must therefore be written out as plain identifiers;
+    a \c{#define}'d format is not recognized. Each name can be declared only
+    once in a shader, even in different preprocessor branches, and its format
+    must match the \l format property. Declarations inside comments are
+    ignored. A declaration that does not follow this form is reported with a
+    warning, and the shader cannot be used.
 
     \note Atomic operations on images (\c{imageAtomicAdd()} and friends) are
     not supported with the Metal graphics API. Such shaders translate and
@@ -196,25 +196,25 @@ int QQuick3DShaderImage::arraySize() const
     argument. The two must match: a mismatch is reported as a warning and
     leaves the image unusable by that shader.
 
-    \value ShaderImage.RGBA8 \c{"rgba8"}, the default.
-    \value ShaderImage.R8 \c{"r8"}
-    \value ShaderImage.RG8 \c{"rg8"}
-    \value ShaderImage.R16 \c{"r16"}
-    \value ShaderImage.RG16 \c{"rg16"}
-    \value ShaderImage.RGBA16F \c{"rgba16f"}
-    \value ShaderImage.RGBA32F \c{"rgba32f"}
-    \value ShaderImage.R16F \c{"r16f"}
-    \value ShaderImage.R32F \c{"r32f"}
-    \value ShaderImage.RGB10A2 \c{"rgb10_a2"}, a packed format with 10 bits
+    \value ShaderImage.RGBA8 \c rgba8, the default.
+    \value ShaderImage.R8 \c r8
+    \value ShaderImage.RG8 \c rg8
+    \value ShaderImage.R16 \c r16
+    \value ShaderImage.RG16 \c rg16
+    \value ShaderImage.RGBA16F \c rgba16f
+    \value ShaderImage.RGBA32F \c rgba32f
+    \value ShaderImage.R16F \c r16f
+    \value ShaderImage.R32F \c r32f
+    \value ShaderImage.RGB10A2 \c rgb10_a2, a packed format with 10 bits
            per color channel and 2 bits of alpha.
-    \value ShaderImage.R8SI \c{"r8i"}, a signed integer format.
-    \value ShaderImage.R32SI \c{"r32i"}
-    \value ShaderImage.RG32SI \c{"rg32i"}
-    \value ShaderImage.RGBA32SI \c{"rgba32i"}
-    \value ShaderImage.R8UI \c{"r8ui"}, an unsigned integer format.
-    \value ShaderImage.R32UI \c{"r32ui"}
-    \value ShaderImage.RG32UI \c{"rg32ui"}
-    \value ShaderImage.RGBA32UI \c{"rgba32ui"}
+    \value ShaderImage.R8SI \c r8i, a signed integer format.
+    \value ShaderImage.R32SI \c r32i
+    \value ShaderImage.RG32SI \c rg32i
+    \value ShaderImage.RGBA32SI \c rgba32i
+    \value ShaderImage.R8UI \c r8ui, an unsigned integer format.
+    \value ShaderImage.R32UI \c r32ui
+    \value ShaderImage.RG32UI \c rg32ui
+    \value ShaderImage.RGBA32UI \c rgba32ui
 
     An integer format must be declared with a matching integer image type in
     the shader (\c iimage2D for the signed and \c uimage2D for the unsigned

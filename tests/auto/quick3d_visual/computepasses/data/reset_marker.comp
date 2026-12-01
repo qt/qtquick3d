@@ -11,11 +11,11 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-STORAGE_BUFFER(counterBuffer, "writeonly") {
+STORAGE_BUFFER(counterBuffer, writeonly) {
     uint counter[];
 }
 
-SHADER_IMAGE("rgba8", markerImage, image2D, "writeonly");
+SHADER_IMAGE(rgba8, markerImage, image2D, writeonly);
 
 void main() {
     ivec2 size = imageSize(markerImage);

@@ -44,8 +44,8 @@ QUrl writeShader(const QTemporaryDir &dir, const QString &name, const QByteArray
 
 QByteArray computeShader(const QByteArray &imageFormat)
 {
-    QByteArray source(R"(SHADER_IMAGE("@format@", myImage, image2D, "writeonly");
-STORAGE_BUFFER(myBuffer, "readonly") { vec4 values[]; };
+    QByteArray source(R"(SHADER_IMAGE(@format@, myImage, image2D, writeonly);
+STORAGE_BUFFER(myBuffer, readonly) { vec4 values[]; };
 void MAIN()
 {
     imageStore(myImage, ivec2(0), values[0]);
@@ -325,7 +325,7 @@ void tst_QQuick3DComputePass::testNullResourcePropertiesAssignedLater()
     pass->setComputeShader(shaderUrl);
 
     // Without objects, the declarations in the shader have nothing to pair with.
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Unable to find matching buffer or property for")));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Unable to find matching (buffer|image) or property for")));
     QTest::ignoreMessage(QtWarningMsg, "ComputePass: Shader Image and/or Buffer processing failed in compute shader.");
     QScopedPointer<QSSGRenderGraphObject> node(QQuick3DObjectPrivate::updateSpatialNode(pass.data(), nullptr));
     QVERIFY(node != nullptr);

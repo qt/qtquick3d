@@ -10,11 +10,11 @@
 // rectangle's footprint) -- proving both that the write happened AND that
 // it only happened where the geometry actually rasterized.
 
-STORAGE_BUFFER(counterBuffer, "volatile readonly") {
+STORAGE_BUFFER(counterBuffer, volatile readonly) {
     uint counter[];
 }
 
-SHADER_IMAGE("rgba8", markerImage, image2D, "volatile readonly");
+SHADER_IMAGE(rgba8, markerImage, image2D, volatile readonly);
 
 void MAIN()
 {

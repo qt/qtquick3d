@@ -46,7 +46,7 @@ QT_BEGIN_NAMESPACE
     example above):
 
     \badcode
-    STORAGE_BUFFER(targetBuffer, "writeonly") {
+    STORAGE_BUFFER(targetBuffer, writeonly) {
         vec4 values[];
     }
 
@@ -55,21 +55,21 @@ QT_BEGIN_NAMESPACE
     }
     \endcode
 
-    The last argument to \c STORAGE_BUFFER is a memory qualifier string made
-    up of any combination of \c readonly, \c writeonly, \c coherent,
-    \c volatile, and \c restrict, matching the GLSL memory qualifiers of the
-    same names; an empty string means implicit read-write access. Any other
-    word is rejected with a warning, and the shader cannot be used.
+    The name can be followed by any combination of the memory qualifiers
+    \c readonly, \c writeonly, \c coherent, \c volatile, and \c restrict,
+    separated by spaces or commas, matching the GLSL memory qualifiers of the
+    same names. Without qualifiers, as in \c{STORAGE_BUFFER(targetBuffer)},
+    the buffer has implicit read-write access. Any other word is rejected
+    with a warning, and the shader cannot be used.
 
     \note The declaration is recognized by scanning the shader source before
-    any preprocessing takes place. The memory qualifiers must therefore be
-    written as a literal string, and the name as a plain identifier;
-    \c{#define}'d values are not recognized. Each name can be declared only
-    once in a shader, even in different preprocessor branches, while
-    declarations inside comments are ignored. Like other GLSL interface
-    blocks, the block can end with a semicolon. A declaration that does not
-    follow this form is left in the shader source unprocessed, which
-    typically shows up as a shader compilation error.
+    any preprocessing takes place. The name and the memory qualifiers must
+    therefore be written out as plain identifiers; \c{#define}'d values are
+    not recognized. Each name can be declared only once in a shader, even in
+    different preprocessor branches, while declarations inside comments are
+    ignored. Like other GLSL interface blocks, the block can end with a
+    semicolon. A declaration that does not follow this form is reported with
+    a warning, and the shader cannot be used.
 
     A buffer without \l bufferData or \l bufferProvider is filled with zeros
     whenever its storage is allocated, unless

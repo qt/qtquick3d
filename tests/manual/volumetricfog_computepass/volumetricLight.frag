@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
 
-SHADER_IMAGE("rgba32f", froxelImage, image3D, "readonly");
+SHADER_IMAGE(rgba32f, froxelImage, image3D, readonly);
 
 vec3 getWorldPos(vec2 uv, out vec3 cameraPos) {
     vec2 ndc = uv * 2.0 - 1.0;

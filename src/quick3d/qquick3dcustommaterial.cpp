@@ -255,8 +255,8 @@ QT_BEGIN_NAMESPACE
     \endqml
 
     \badcode
-    SHADER_IMAGE("rgba8", myImage, image2D, "readonly");
-    STORAGE_BUFFER(myBuffer, "readonly") {
+    SHADER_IMAGE(rgba8, myImage, image2D, readonly);
+    STORAGE_BUFFER(myBuffer, readonly) {
         vec4 values[];
     }
 
@@ -266,8 +266,8 @@ QT_BEGIN_NAMESPACE
     }
     \endcode
 
-    A writable \c SHADER_IMAGE (an empty, \c writeonly, or otherwise
-    non-readonly memory qualifier string) is bound the same way as for a
+    A writable \c SHADER_IMAGE (one declared without the \c readonly
+    memory qualifier) is bound the same way as for a
     \l ComputePass, so a material's fragment shader can also write to a
     \l ShaderImage, for example to accumulate per-fragment data for a later
     pass to consume. The same applies to a writable \c STORAGE_BUFFER.

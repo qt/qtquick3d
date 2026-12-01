@@ -4,11 +4,11 @@
 // Green when the first four counters hold expected0..expected3.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-STORAGE_BUFFER(counters, "readonly") {
+STORAGE_BUFFER(counters, readonly) {
     uint count[];
 }
 
-SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+SHADER_IMAGE(rgba8, targetImage, image2D, writeonly);
 
 void main()
 {

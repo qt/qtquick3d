@@ -13,11 +13,11 @@
 // OUTPUT_SIZE, as the framebuffer is larger than the 400x400 item with a
 // device pixel ratio above 1.
 
-STORAGE_BUFFER(counterBuffer, "volatile readonly") {
+STORAGE_BUFFER(counterBuffer, volatile readonly) {
     uint counter[];
 }
 
-SHADER_IMAGE("rgba8", markerImage, image2D, "volatile readonly");
+SHADER_IMAGE(rgba8, markerImage, image2D, volatile readonly);
 
 void MAIN()
 {

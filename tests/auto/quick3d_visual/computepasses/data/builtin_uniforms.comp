@@ -15,7 +15,7 @@
 
 layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+SHADER_IMAGE(rgba8, targetImage, image2D, writeonly);
 
 const int GRID_COLS = 6;
 const int GRID_ROWS = 5;

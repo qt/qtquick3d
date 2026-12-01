@@ -5,8 +5,8 @@
 
 layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-SHADER_IMAGE("r32f", shapedImage, image1D, "");
-SHADER_IMAGE("rgba8", targetImage, image2D, "writeonly");
+SHADER_IMAGE(r32f, shapedImage, image1D);
+SHADER_IMAGE(rgba8, targetImage, image2D, writeonly);
 
 void main() {
     ivec2 size = imageSize(targetImage);

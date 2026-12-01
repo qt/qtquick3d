@@ -5,7 +5,7 @@
 // Used by the ComputePass test scenes to make a compute-written image
 // visible on screen for pixel comparisons.
 
-SHADER_IMAGE("rgba8", sourceImage, image2D, "readonly");
+SHADER_IMAGE(rgba8, sourceImage, image2D, readonly);
 
 void MAIN()
 {
