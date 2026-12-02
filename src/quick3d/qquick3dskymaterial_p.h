@@ -72,6 +72,7 @@ Q_SIGNALS:
 
 protected:
     QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
     void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint) override;
 
 private:

@@ -63,6 +63,7 @@ signals:
 protected:
     QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
     void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint) override;
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
 
 private:
     QUrl m_fragmentShader;

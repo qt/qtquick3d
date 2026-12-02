@@ -282,6 +282,13 @@ QSSGRenderGraphObject *QQuick3DSkyMaterial::updateSpatialNode(QSSGRenderGraphObj
     return QQuick3DObject::updateSpatialNode(material);
 }
 
+void QQuick3DSkyMaterial::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuick3DObject::itemChange(change, value);
+    if (change == ItemSceneChange)
+        updateTrackedSceneManager(value.sceneManager);
+}
+
 void QQuick3DSkyMaterial::markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint)
 {
     Q_UNUSED(property);

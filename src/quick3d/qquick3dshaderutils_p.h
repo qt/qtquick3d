@@ -826,6 +826,7 @@ protected:
 
     void addPropertyWatcher(QMetaProperty property, DirtyPropertyHint hint, QQuick3DObject *object = nullptr);
     void addDirtyProperty(int pid);
+    void updateTrackedSceneManager(QQuick3DSceneManager *sceneManager);
 
     virtual void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint) = 0;
 
@@ -834,6 +835,7 @@ protected:
         QQuick3DPropertyWatcher *watcher = nullptr;
         QPointer<QQuick3DObject> object;
         int pid = -1;
+        QPointer<QQuick3DSceneManager> sceneManager;
         QMetaObject::Connection destroyedConnection;
     };
 

@@ -2178,12 +2178,37 @@ QSSGCommand *QQuick3DShaderUtilsRenderPassColorAttachment::cloneCommand()
 
 QQuick3DPropertyChangedTracker::~QQuick3DPropertyChangedTracker()
 {
-    // The connections made with m_owner as context go away with the owner, but that
-    // is after the owner's derived class is destroyed, so disconnect them here. The
-    // watchers are standalone objects and need to be cleaned up here as well.
+    // Disconnect before releasing scene references, since that can change the
+    // referenced objects while the owner's derived class is already destroyed.
     for (const Tracked &tracked : std::as_const(m_trackedProperties)) {
         QObject::disconnect(tracked.destroyedConnection);
         delete tracked.watcher;
+    }
+    for (const TextureWatch &watch : std::as_const(m_textureWatchers)) {
+        for (const auto &connection : watch.textureInputConnections)
+            QObject::disconnect(connection);
+        for (const auto &connection : watch.textureConnections)
+            QObject::disconnect(connection);
+        QObject::disconnect(watch.textureProviderConnection);
+    }
+    updateTrackedSceneManager(nullptr);
+}
+
+void QQuick3DPropertyChangedTracker::updateTrackedSceneManager(QQuick3DSceneManager *sceneManager)
+{
+    for (Tracked &tracked : m_trackedProperties) {
+        if (tracked.sceneManager == sceneManager)
+            continue;
+
+        if (tracked.object && tracked.sceneManager)
+            QQuick3DObjectPrivate::get(tracked.object)->derefSceneManager();
+        tracked.sceneManager = nullptr;
+
+        if (tracked.object && sceneManager) {
+            QQuick3DObjectPrivate::get(tracked.object)->refSceneManager(*sceneManager);
+            tracked.sceneManager = sceneManager;
+        }
+        addDirtyProperty(tracked.pid);
     }
 }
 
@@ -2359,35 +2384,28 @@ void QQuick3DPropertyChangedTracker::addPropertyWatcher(QMetaProperty property, 
         Q_ASSERT(pid != -1);
         auto it = m_trackedProperties.find(pid);
         const bool found = (it != m_trackedProperties.end());
-        QQuick3DObject *oldObj = nullptr;
         if (!found) {
             QQuick3DPropertyWatcher *watcher = new QQuick3DPropertyWatcher(this, property);
-            it = m_trackedProperties.insert(pid, Tracked { watcher, object, pid, {} });
-        } else {
-            oldObj = it->object;
-            it->object = object;
+            it = m_trackedProperties.insert(pid, Tracked { watcher, nullptr, pid, {}, {} });
         }
 
         if (hint == DirtyPropertyHint::Reference) {
             const auto &sm = QQuick3DObjectPrivate::get(m_owner)->sceneManager;
-
-            // First check if the object changed
-            const bool changed = (oldObj != object);
-
-            // Deref old object. Only this property's connection is removed, since other
-            // properties can refer to the same object.
-            if (changed && oldObj) {
-                QQuick3DObjectPrivate::get(oldObj)->derefSceneManager();
+            if (it->object != object) {
                 QObject::disconnect(it->destroyedConnection);
-            }
-
-            // Ref new object
-            if (changed && object) {
-                if (sm)
+                if (it->object && it->sceneManager)
+                    QQuick3DObjectPrivate::get(it->object)->derefSceneManager();
+                it->object = object;
+                it->sceneManager = nullptr;
+                if (object && sm) {
                     QQuick3DObjectPrivate::get(object)->refSceneManager(*sm);
-                it->destroyedConnection = QObject::connect(object, &QObject::destroyed, m_owner, [this, property] {
-                    addPropertyWatcher(property, DirtyPropertyHint::Reference, nullptr);
-                });
+                    it->sceneManager = sm;
+                }
+                if (object) {
+                    it->destroyedConnection = QObject::connect(object, &QObject::destroyed, m_owner, [this, property] {
+                        addPropertyWatcher(property, DirtyPropertyHint::Reference, nullptr);
+                    });
+                }
             }
         }
 

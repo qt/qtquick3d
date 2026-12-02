@@ -43,6 +43,25 @@ public:
 
 protected:
     void markTrackedPropertyDirty(QMetaProperty, DirtyPropertyHint) override { }
+    void itemChange(ItemChange change, const ItemChangeData &value) override
+    {
+        QQuick3DObject::itemChange(change, value);
+        if (change == ItemSceneChange)
+            updateTrackedSceneManager(value.sceneManager);
+    }
+};
+
+// TrackedOwner with a C++ texture property, which unlike a QML declared property
+// gets no change notification from the engine when the texture is destroyed.
+class TextureOwner : public TrackedOwner
+{
+    Q_OBJECT
+    Q_PROPERTY(QQuick3DTexture *tex MEMBER texture NOTIFY textureChanged)
+public:
+    QQuick3DTexture *texture = nullptr;
+
+Q_SIGNALS:
+    void textureChanged();
 };
 
 // Two C++ texture properties, which unlike QML declared ones get no change
@@ -81,6 +100,9 @@ private slots:
     void subclassTypedTextureProperty();
     void nullTextureInputIsExposedAndWatched();
     void droppedEntryIsReinsertedInOrder();
+    void trackedSceneReferences_data();
+    void trackedSceneReferences();
+    void unreferencedTextureIsNotDereferenced();
 };
 
 void tst_QQuick3DShaderUtils::initTestCase()
@@ -385,6 +407,70 @@ TrackedOwner {
     QByteArrayList metadata;
     QSSGShaderUtils::resolveResourceProperties(owner.data(), resolved, metadata);
     QCOMPARE(resolved.first().value.metaType(), QMetaType::fromType<QSSGRenderImage *>());
+}
+
+void tst_QQuick3DShaderUtils::trackedSceneReferences_data()
+{
+    QTest::addColumn<QByteArray>("owner");
+    QTest::newRow("tracked-owner") << QByteArray("tracked-owner");
+}
+
+template<typename T>
+static void verifyTrackedSceneReferences()
+{
+    QQuick3DSceneManager firstManager;
+    QQuick3DSceneManager secondManager;
+    QQuick3DTexture firstTexture;
+    QQuick3DTexture secondTexture;
+    auto owner = std::make_unique<T>();
+    QVERIFY(owner->setProperty("tex", QVariant::fromValue(&firstTexture)));
+    owner->extractProperties();
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneRefCount, 0);
+
+    auto *ownerPrivate = QQuick3DObjectPrivate::get(owner.get());
+    ownerPrivate->refSceneManager(firstManager);
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneRefCount, 1);
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneManager, &firstManager);
+
+    ownerPrivate->derefSceneManager();
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneRefCount, 0);
+    QVERIFY(!QQuick3DObjectPrivate::get(&firstTexture)->sceneManager);
+
+    ownerPrivate->refSceneManager(secondManager);
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneRefCount, 1);
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneManager, &secondManager);
+
+    QVERIFY(owner->setProperty("tex", QVariant::fromValue(&secondTexture)));
+    QCOMPARE(QQuick3DObjectPrivate::get(&firstTexture)->sceneRefCount, 0);
+    QCOMPARE(QQuick3DObjectPrivate::get(&secondTexture)->sceneRefCount, 1);
+
+    owner.reset();
+    QCOMPARE(QQuick3DObjectPrivate::get(&secondTexture)->sceneRefCount, 0);
+    QVERIFY(!QQuick3DObjectPrivate::get(&secondTexture)->sceneManager);
+}
+
+void tst_QQuick3DShaderUtils::trackedSceneReferences()
+{
+    QFETCH(QByteArray, owner);
+    if (owner == "tracked-owner")
+        verifyTrackedSceneReferences<TextureOwner>();
+    else
+        QFAIL("Unknown owner type");
+}
+
+void tst_QQuick3DShaderUtils::unreferencedTextureIsNotDereferenced()
+{
+    QQuick3DSceneManager manager;
+    QQuick3DTexture texture;
+    QQuick3DObjectPrivate::get(&texture)->refSceneManager(manager);
+
+    TextureOwner owner;
+    QVERIFY(owner.setProperty("tex", QVariant::fromValue(&texture)));
+    owner.extractProperties();
+    QVERIFY(owner.setProperty("tex", QVariant::fromValue<QQuick3DTexture *>(nullptr)));
+    // The tracker had no scene manager, so it must leave the existing reference alone.
+    QCOMPARE(QQuick3DObjectPrivate::get(&texture)->sceneRefCount, 1);
+    QCOMPARE(QQuick3DObjectPrivate::get(&texture)->sceneManager, &manager);
 }
 
 QTEST_MAIN(tst_QQuick3DShaderUtils)

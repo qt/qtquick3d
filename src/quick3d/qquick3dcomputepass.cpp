@@ -401,6 +401,7 @@ void QQuick3DComputePass::itemChange(ItemChange change, const ItemChangeData &va
 {
     if (change == QQuick3DObject::ItemSceneChange) {
         m_shaderResources.updateSceneManager(value.sceneManager);
+        updateTrackedSceneManager(value.sceneManager);
     } else if (change == QQuick3DObject::ItemParentHasChanged) {
         // The parent determines the pass's validity and nesting depth, both
         // derived in synchronize(). A same-manager reparent does not travel

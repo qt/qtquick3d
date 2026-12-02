@@ -708,6 +708,13 @@ QSSGRenderGraphObject *QQuick3DQuadTextureProvider::updateSpatialNode(QSSGRender
     return n;
 }
 
+void QQuick3DQuadTextureProvider::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuick3DTextureProviderExtension::itemChange(change, value);
+    if (change == ItemSceneChange)
+        updateTrackedSceneManager(value.sceneManager);
+}
+
 void QQuick3DQuadTextureProvider::markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint)
 {
     Q_UNUSED(property);

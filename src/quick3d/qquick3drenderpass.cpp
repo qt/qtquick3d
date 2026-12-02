@@ -434,6 +434,7 @@ void QQuick3DRenderPass::qmlCommandClear(QQmlListProperty<QQuick3DShaderUtilsRen
 void QQuick3DRenderPass::updateSceneManager(QQuick3DSceneManager *sceneManager)
 {
     m_shaderResources.updateSceneManager(sceneManager);
+    updateTrackedSceneManager(sceneManager);
     if (sceneManager) {
         // Handle inline override material that may not have had a scene manager when it was set
         if (m_overrideMaterial && !m_overrideMaterial->parentItem() && !QQuick3DObjectPrivate::get(m_overrideMaterial)->sceneManager) {
