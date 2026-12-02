@@ -14,6 +14,7 @@
 #include <QtQuick3D/private/qquick3dshaderstoragebuffer_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffer_p.h>
 #include <QtQuick3D/private/qquick3dcustommaterial_p.h>
+#include <QtQuick3D/private/qquick3deffect_p.h>
 #include <QtQuick3D/qquick3dtextureproviderextension.h>
 #include <QtQuick3DRuntimeRender/private/qssgrendercustommaterial_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderimage_p.h>
@@ -409,6 +410,18 @@ Q_SIGNALS:
     void inputChanged();
 };
 
+class ShaderEffect : public QQuick3DEffect
+{
+    Q_OBJECT
+    Q_PROPERTY(QQuick3DTexture *tex MEMBER texture NOTIFY textureChanged)
+public:
+    QQuick3DTexture *texture = nullptr;
+    using QQuick3DEffect::extractProperties;
+
+Q_SIGNALS:
+    void textureChanged();
+};
+
 void tst_QQuick3DShaderUtils::providerSamplerType_data()
 {
     using Hint = QQuick3DTextureProviderExtension::SamplerHint;
@@ -655,6 +668,7 @@ void tst_QQuick3DShaderUtils::trackedSceneReferences_data()
     QTest::addColumn<QByteArray>("owner");
     QTest::newRow("tracked-owner") << QByteArray("tracked-owner");
     QTest::newRow("custom-material") << QByteArray("custom-material");
+    QTest::newRow("effect") << QByteArray("effect");
 }
 
 template<typename T>
@@ -698,6 +712,8 @@ void tst_QQuick3DShaderUtils::trackedSceneReferences()
         verifyTrackedSceneReferences<TextureOwner>();
     else if (owner == "custom-material")
         verifyTrackedSceneReferences<ShaderMaterial>();
+    else if (owner == "effect")
+        verifyTrackedSceneReferences<ShaderEffect>();
     else
         QFAIL("Unknown owner type");
 }

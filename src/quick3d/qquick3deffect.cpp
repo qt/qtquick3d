@@ -698,6 +698,7 @@ QT_BEGIN_NAMESPACE
 
 QQuick3DEffect::QQuick3DEffect(QQuick3DObject *parent)
     : QQuick3DObject(*(new QQuick3DObjectPrivate(QQuick3DObjectPrivate::Type::Effect, QQuick3DObjectPrivate::Flags::RequiresSecondaryUpdate)), parent)
+    , QQuick3DPropertyChangedTracker(this, QQuick3DSuperClassInfo<QQuick3DEffect>())
 {
 }
 
@@ -797,101 +798,21 @@ QSSGRenderGraphObject *QQuick3DEffect::updateSpatialNode(QSSGRenderGraphObject *
         effectNode->properties.clear();
         effectNode->textureProperties.clear();
 
-        QMetaMethod propertyDirtyMethod;
-        const int idx = metaObject()->indexOfSlot("onPropertyDirty()");
-        if (idx != -1)
-            propertyDirtyMethod = metaObject()->method(idx);
-        QMetaMethod shaderResourceDirtyMethod;
-        const int resourceIdx = metaObject()->indexOfSlot("onShaderResourceDirty()");
-        if (resourceIdx != -1)
-            shaderResourceDirtyMethod = metaObject()->method(resourceIdx);
-
         // Properties -> uniforms
         QSSGShaderCustomMaterialAdapter::StringPairList uniforms;
         QSSGShaderCustomMaterialAdapter::StringPairList multiViewDependentSamplers;
-        const int propCount = metaObject()->propertyCount();
-        int propOffset = metaObject()->propertyOffset();
-        QByteArrayList metadata;
 
-        // Effect can have multilayered inheritance structure, so find the actual propOffset
-        const QMetaObject *superClass = metaObject()->superClass();
-        while (superClass && qstrcmp(superClass->className(), "QQuick3DEffect") != 0)  {
-            propOffset = superClass->propertyOffset();
-            superClass = superClass->superClass();
-        }
-
-        using TextureInputProperty = QPair<QQuick3DShaderUtilsTextureInput *, const char *>;
-
-        QVector<TextureInputProperty> textureProperties; // We'll deal with these later
-        QHash<int, QQuick3DObject *> shaderResources;
-        for (int i = propOffset; i != propCount; ++i) {
-            const QMetaProperty property = metaObject()->property(i);
-            if (Q_UNLIKELY(!property.isValid()))
-                continue;
-
-            const auto name = property.name();
-            QMetaType propType = property.metaType();
-            QVariant propValue = property.read(this);
-            if (propType == QMetaType(QMetaType::QVariant))
-                propType = propValue.metaType();
-
-            bool isShaderResource = false;
-            QQuick3DObject *shaderResource = QQuick3DShaderResourceTracker::resourceForProperty(this, property, &isShaderResource);
-            if (isShaderResource) {
-                shaderResources.insert(i, shaderResource);
-                if (property.hasNotifySignal() && shaderResourceDirtyMethod.isValid())
-                    connect(this, property.notifySignal(), this, shaderResourceDirtyMethod, Qt::UniqueConnection);
-            }
-
-            if (propType.id() >= QMetaType::User) {
-                if (propType.id() == qMetaTypeId<QQuick3DShaderUtilsTextureInput *>()) {
-                    if (QQuick3DShaderUtilsTextureInput *texture = property.read(this).value<QQuick3DShaderUtilsTextureInput *>())
-                        textureProperties.push_back({texture, name});
-                } else if (propType.id() == qMetaTypeId<QQuick3DShaderStorageBuffer *>()) {
-                    if (QQuick3DShaderStorageBuffer *buffer = property.read(this).value<QQuick3DShaderStorageBuffer *>())
-                        needsSecondaryUpdate |= !handleBufferProperty(buffer, name, i, metadata, effectNode->properties);
-                } else if (propType.id() == qMetaTypeId<QQuick3DShaderImage *>()) {
-                    if (QQuick3DShaderImage *image = property.read(this).value<QQuick3DShaderImage *>())
-                        needsSecondaryUpdate |= !handleImageProperty(image, name, i, metadata, effectNode->properties);
-                }
-            } else if (propType == QMetaType(QMetaType::QObjectStar)) {
-                if (QQuick3DShaderUtilsTextureInput *texture = qobject_cast<QQuick3DShaderUtilsTextureInput *>(propValue.value<QObject *>()))
-                    textureProperties.push_back({texture, name});
-                else if (QQuick3DShaderStorageBuffer *buffer = qobject_cast<QQuick3DShaderStorageBuffer *>(propValue.value<QObject *>()))
-                    needsSecondaryUpdate |= !handleBufferProperty(buffer, name, i, metadata, effectNode->properties);
-                else if (QQuick3DShaderImage *image = qobject_cast<QQuick3DShaderImage *>(propValue.value<QObject *>()))
-                    needsSecondaryUpdate |= !handleImageProperty(image, name, i, metadata, effectNode->properties);
-            } else {
-                const auto type = uniformType(propType);
-                if (type != QSSGRenderShaderValue::Unknown) {
-                    uniforms.append({ uniformTypeName(propType), name });
-                    effectNode->properties.push_back({ name, uniformTypeName(propType), propValue, uniformType(propType), i});
-                    // Track the property changes
-                    if (fullUpdate) {
-                        if (property.hasNotifySignal() && propertyDirtyMethod.isValid())
-                            connect(this, property.notifySignal(), this, propertyDirtyMethod);
-                    } // else already connected
-                } else {
-                    // ### figure out how _not_ to warn when there are no dynamic
-                    // properties defined (because warnings like Blah blah objectName etc. are not helpful)
-                    //qWarning("No known uniform conversion found for effect property %s. Skipping", property.name());
-                }
-            }
-        }
-        m_shaderResources.setResources(shaderResources);
-
-        const auto processTextureProperty = [&](QQuick3DShaderUtilsTextureInput &texture, const QByteArray &name) {
+        // Registers a sampler uniform for a texture, optionally wrapped in a TextureInput.
+        // Shared by the tracked and the dynamic property path.
+        const auto addTextureProperty = [&](const QByteArray &name, const QByteArray &samplerType,
+                                            QQuick3DShaderUtilsTextureInput *texInput, QQuick3DTexture *tex) {
             QSSGRenderEffect::TextureProperty texProp;
-            QQuick3DTexture *tex = texture.texture(); // may be null if the TextureInput has no 'texture' set
-            if (fullUpdate) {
-                connect(&texture, &QQuick3DShaderUtilsTextureInput::enabledChanged, this, &QQuick3DEffect::onTextureDirty);
-                connect(&texture, &QQuick3DShaderUtilsTextureInput::textureChanged, this, &QQuick3DEffect::onTextureDirty);
-            } // else already connected
             texProp.name = name;
-            if (texture.enabled && tex)
-                texProp.texImage = tex->getRenderImage();
-
             texProp.shaderDataType = QSSGRenderShaderValue::Texture;
+
+            const bool enabled = !texInput || texInput->enabled;
+            if (enabled && tex) // tex may be null if nothing has been assigned (yet)
+                texProp.texImage = tex->getRenderImage();
 
             if (tex) {
                 texProp.minFilterType = tex->minFilter() == QQuick3DTexture::Nearest ? QSSGRenderTextureFilterOp::Nearest
@@ -938,24 +859,68 @@ QSSGRenderGraphObject *QQuick3DEffect::updateSpatialNode(QSSGRenderGraphObject *
             // then it is added to the special list, indicating the the type is
             // sampler2D or sampler2DArray, depending on the rendering mode the
             // shader is targeting.
-
             if (tex && !tex->hasSourceData()) {
-                multiViewDependentSamplers.append({ QByteArrayLiteral("sampler2D"), name }); // the type may get adjusted later
+                // the type may get adjusted later
+                multiViewDependentSamplers.append({ QByteArrayLiteral("sampler2D"), name });
             } else {
-                if (tex && QQuick3DObjectPrivate::get(tex)->type == QQuick3DObjectPrivate::Type::ImageCube)
-                    uniforms.append({ QByteArrayLiteral("samplerCube"), name });
-                else if (tex && tex->textureData() && tex->textureData()->depth() > 0)
-                    uniforms.append({ QByteArrayLiteral("sampler3D"), name });
-                else
-                    uniforms.append({ QByteArrayLiteral("sampler2D"), name });
+                uniforms.append({ samplerType, name });
             }
 
             effectNode->textureProperties.push_back(texProp);
         };
 
-        // Textures
-        for (const auto &property : std::as_const(textureProperties))
-            processTextureProperty(*property.first, property.second);
+        // Dynamic properties are not covered by the tracker, so changes to those
+        // TextureInputs have to be watched here.
+        const auto addDynamicTextureInput = [&](const QByteArray &name, QQuick3DShaderUtilsTextureInput *texInput) {
+            addTextureProperty(name, samplerTypeName(texInput->texture()), texInput, texInput->texture());
+            if (fullUpdate) {
+                connect(texInput, &QQuick3DShaderUtilsTextureInput::enabledChanged,
+                        this, &QQuick3DEffect::onTextureDirty);
+                connect(texInput, &QQuick3DShaderUtilsTextureInput::textureChanged,
+                        this, &QQuick3DEffect::onTextureDirty);
+            } // else already connected
+        };
+
+        // The tracker discovers all user-declared properties and watches them, including
+        // the textures (and TextureInputs) they refer to. A tracked texture property is
+        // either a plain Texture or, for compatibility, a TextureInput; the sampler type
+        // was determined by the tracker from the texture.
+        //
+        // The ShaderImage and ShaderStorageBuffer properties are watched by
+        // m_shaderResources rather than by the tracker, and extractProperties() only
+        // re-reads dirty properties, so have it re-read them on every rebuild to pick up
+        // one that gained or lost its object.
+        for (int pid : m_shaderResources.resourceProperties())
+            addDirtyProperty(pid);
+
+        QByteArrayList metadata;
+        for (const auto &prop : extractProperties()) {
+            if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer) {
+                const QVariant value = metaObject()->property(prop.pid).read(this);
+                needsSecondaryUpdate |= !handleBufferProperty(value.value<QQuick3DShaderStorageBuffer *>(), prop.name,
+                                                              prop.pid, metadata, effectNode->properties);
+                continue;
+            }
+            if (prop.shaderDataType == QSSGRenderShaderValue::Image) {
+                const QVariant value = metaObject()->property(prop.pid).read(this);
+                needsSecondaryUpdate |= !handleImageProperty(value.value<QQuick3DShaderImage *>(), prop.name,
+                                                             prop.pid, metadata, effectNode->properties);
+                continue;
+            }
+            if (prop.shaderDataType != QSSGRenderShaderValue::Texture) {
+                uniforms.append({ prop.typeName, prop.name });
+                effectNode->properties.push_back(prop);
+                continue;
+            }
+
+            const QVariant propValue = metaObject()->property(prop.pid).read(this);
+            auto *texInput = propValue.value<QQuick3DShaderUtilsTextureInput *>();
+            QQuick3DTexture *tex = texInput ? texInput->texture() : QSSGShaderUtils::textureFromValue(propValue);
+            addTextureProperty(prop.name, prop.typeName, texInput, tex);
+        }
+
+        static const QMetaMethod onResourceDirty = staticMetaObject.method(staticMetaObject.indexOfSlot("onShaderResourceDirty()"));
+        m_shaderResources.trackProperties(staticMetaObject.propertyCount(), onResourceDirty);
 
         if (effectNode->incompleteBuildTimeObject) { // This object came from the shadergen tool
             const auto names = dynamicPropertyNames();
@@ -967,29 +932,23 @@ QSSGRenderGraphObject *QQuick3DEffect::updateSpatialNode(QSSGRenderGraphObject *
 
                 if (propType.id() >= QMetaType::User) {
                     if (propType.id() == qMetaTypeId<QQuick3DShaderUtilsTextureInput *>()) {
-                        if (QQuick3DShaderUtilsTextureInput *texture = propValue.value<QQuick3DShaderUtilsTextureInput *>())
-                            textureProperties.push_back({texture, name});
+                        if (auto *texInput = propValue.value<QQuick3DShaderUtilsTextureInput *>())
+                            addDynamicTextureInput(name, texInput);
                     }
                 } else if (propType.id() == QMetaType::QObjectStar) {
-                    if (QQuick3DShaderUtilsTextureInput *texture = qobject_cast<QQuick3DShaderUtilsTextureInput *>(propValue.value<QObject *>()))
-                        textureProperties.push_back({texture, name});
+                    if (auto *texInput = qobject_cast<QQuick3DShaderUtilsTextureInput *>(propValue.value<QObject *>()))
+                        addDynamicTextureInput(name, texInput);
                 } else {
                     const auto type = uniformType(propType);
                     if (type != QSSGRenderShaderValue::Unknown) {
                         uniforms.append({ uniformTypeName(propType), name });
                         effectNode->properties.push_back({ name, uniformTypeName(propType),
                                                            propValue, uniformType(propType), -1 /* aka. dynamic property */});
-                        // We don't need to track property changes
                     } else {
-                        // ### figure out how _not_ to warn when there are no dynamic
-                        // properties defined (because warnings like Blah blah objectName etc. are not helpful)
                         qWarning("No known uniform conversion found for effect property %s. Skipping", name.constData());
                     }
                 }
             }
-
-            for (const auto &property : std::as_const(textureProperties))
-                processTextureProperty(*property.first, property.second);
         }
 
         // built-ins
@@ -1195,39 +1154,29 @@ QSSGRenderGraphObject *QQuick3DEffect::updateSpatialNode(QSSGRenderGraphObject *
     }
 
     if (m_dirtyAttributes & Dirty::PropertyDirty) {
+        // Refresh the values of the tracked properties in place. Dynamic properties
+        // (pid -1) are not tracked and keep the values recorded when they were added.
+        const auto props = extractProperties();
         for (auto &prop : effectNode->properties) {
-            auto p = metaObject()->property(prop.pid);
-            if (Q_LIKELY(p.isValid())) {
-                if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer
-                    || prop.shaderDataType == QSSGRenderShaderValue::Image) {
-                    if (newBackendNode || shadersOrBuffersMayChange) {
-                        // no update after initial creation
-                    } else {
-                        QMetaType propType = p.metaType();
-                        QVariant propValue = p.read(this);
-                        if (propType == QMetaType(QMetaType::QVariant))
-                            propType = propValue.metaType();
-
-                        if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer) {
-                            QQuick3DShaderStorageBuffer *buffer = nullptr;
-                            if (propType == QMetaType(QMetaType::QObjectStar))
-                                buffer = qobject_cast<QQuick3DShaderStorageBuffer *>(propValue.value<QObject *>());
-                            else
-                                buffer = p.read(this).value<QQuick3DShaderStorageBuffer *>();
-                            updateBufferProperty(buffer, prop);
-                        } else {
-                            QQuick3DShaderImage *image = nullptr;
-                            if (propType == QMetaType(QMetaType::QObjectStar))
-                                image = qobject_cast<QQuick3DShaderImage *>(propValue.value<QObject *>());
-                            else
-                                image = p.read(this).value<QQuick3DShaderImage *>();
-                            updateImageProperty(image, prop);
-                        }
-                    }
-                } else {
-                    prop.value = p.read(this);
-                }
+            if (prop.pid < 0)
+                continue;
+            // The value of an image or buffer property is the render side object, not the
+            // tracker's value. A rebuild has just resolved it.
+            if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer
+                || prop.shaderDataType == QSSGRenderShaderValue::Image) {
+                if (newBackendNode || shadersOrBuffersMayChange)
+                    continue;
+                const QVariant value = metaObject()->property(prop.pid).read(this);
+                if (prop.shaderDataType == QSSGRenderShaderValue::StorageBuffer)
+                    updateBufferProperty(value.value<QQuick3DShaderStorageBuffer *>(), prop);
+                else
+                    updateImageProperty(value.value<QQuick3DShaderImage *>(), prop);
+                continue;
             }
+            const auto it = std::lower_bound(props.cbegin(), props.cend(), prop.pid,
+                                             [](const QSSGBaseTypeProperty &p, int pid) { return p.pid < pid; });
+            if (it != props.cend() && it->pid == prop.pid)
+                prop.value = it->value;
         }
         // A swapped-in object may not have been referenced into the scene yet.
         if (!fullUpdate && !shadersOrBuffersMayChange)
@@ -1245,9 +1194,12 @@ QSSGRenderGraphObject *QQuick3DEffect::updateSpatialNode(QSSGRenderGraphObject *
     return effectNode;
 }
 
-void QQuick3DEffect::onPropertyDirty()
+void QQuick3DEffect::markTrackedPropertyDirty(QMetaProperty, DirtyPropertyHint hint)
 {
-    markDirty(Dirty::PropertyDirty);
+    if (hint == DirtyPropertyHint::Reference)
+        markDirty(Dirty::TextureDirty);
+    else
+        markDirty(Dirty::PropertyDirty);
 }
 
 void QQuick3DEffect::onTextureDirty()
@@ -1285,6 +1237,7 @@ void QQuick3DEffect::markDirty(QQuick3DEffect::Dirty type)
 
 void QQuick3DEffect::updateSceneManager(QQuick3DSceneManager *sceneManager)
 {
+    updateTrackedSceneManager(sceneManager);
     if (sceneManager) {
         for (const auto &it : std::as_const(m_dynamicTextureMaps)) {
             if (auto tex = it->texture())

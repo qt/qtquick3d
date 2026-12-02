@@ -31,7 +31,7 @@
 
 QT_BEGIN_NAMESPACE
 
-class Q_QUICK3D_EXPORT QQuick3DEffect : public QQuick3DObject
+class Q_QUICK3D_EXPORT QQuick3DEffect : public QQuick3DObject, public QQuick3DPropertyChangedTracker
 {
     Q_OBJECT
     Q_PROPERTY(QQmlListProperty<QQuick3DShaderUtilsRenderPass> passes READ passes)
@@ -55,9 +55,9 @@ public:
 protected:
     QSSGRenderGraphObject *updateSpatialNode(QSSGRenderGraphObject *node) override;
     void itemChange(QQuick3DObject::ItemChange , const QQuick3DObject::ItemChangeData &) override;
+    void markTrackedPropertyDirty(QMetaProperty property, DirtyPropertyHint hint) override;
 
 private Q_SLOTS:
-    void onPropertyDirty();
     void onTextureDirty();
     void onPassDirty();
     void onShaderResourceDirty();

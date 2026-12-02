@@ -27,6 +27,8 @@ void tst_Effects::nullTexture_data()
     // well, so this needs the graphics API validation layer to fail without the
     // dummy cube map.
     QTest::newRow("missing-cube") << QStringLiteral("missing_cube_texture.qml") << true;
+    QTest::newRow("null-texture-property") << QStringLiteral("null_texture_property.qml") << false;
+    QTest::newRow("null-cubemap-property") << QStringLiteral("null_cubemap_property.qml") << false;
 }
 
 void tst_Effects::nullTexture()
