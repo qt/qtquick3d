@@ -120,6 +120,13 @@ QRhiGraphicsPipeline::Topology toTopology(QSSGRenderDrawMode drawMode);
 // Fills out inputLayout.attributes[].location based on
 // inputLayoutInputNames and the provided shader reflection info.
 void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShaderPipeline &shaders, int instanceBufferBinding = -1);
+// The type the shaders of a pipeline declare the named sampler with, Sampler2D if none of them does.
+QShaderDescription::VariableType samplerType(const QSSGRhiShaderPipeline &shaders, const QByteArray &name);
+// A dummy texture of the type a sampler is declared with, so that a missing cube map,
+// for example, is not replaced by a 2D texture.
+QRhiTexture *dummyTextureForSampler(QSSGRhiContext *rhiCtx, QShaderDescription::VariableType samplerType,
+                                    QRhiResourceUpdateBatch *rub, int arraySize = 2,
+                                    const QSize &size = QSize(64, 64), const QColor &fillColor = Qt::black);
 
 } // namespace QSSGRhiHelpers
 

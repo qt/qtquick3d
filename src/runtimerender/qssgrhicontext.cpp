@@ -392,6 +392,35 @@ void bakeVertexInputLocations(QSSGRhiInputAssemblerState *ia, const QSSGRhiShade
     ia->inputLayout.setAttributes(attrs.cbegin(), attrs.cend());
 }
 
+QShaderDescription::VariableType samplerType(const QSSGRhiShaderPipeline &shaders, const QByteArray &name)
+{
+    for (auto stage = shaders.cbeginStages(); stage != shaders.cendStages(); ++stage) {
+        const auto samplers = stage->shader().description().combinedImageSamplers();
+        const auto it = std::find_if(samplers.cbegin(), samplers.cend(),
+                                     [&name](const QShaderDescription::InOutVariable &var) { return var.name == name; });
+        if (it != samplers.cend())
+            return it->type;
+    }
+    return QShaderDescription::Sampler2D;
+}
+
+QRhiTexture *dummyTextureForSampler(QSSGRhiContext *rhiCtx, QShaderDescription::VariableType samplerType,
+                                    QRhiResourceUpdateBatch *rub, int arraySize,
+                                    const QSize &size, const QColor &fillColor)
+{
+    switch (samplerType) {
+    case QShaderDescription::SamplerCube:
+    case QShaderDescription::SamplerCubeArray:
+        return rhiCtx->dummyTexture(QRhiTexture::CubeMap, rub, size, fillColor);
+    case QShaderDescription::Sampler3D:
+        return rhiCtx->dummyTexture(QRhiTexture::ThreeDimensional, rub, size, fillColor);
+    case QShaderDescription::Sampler2DArray:
+        return rhiCtx->dummyTexture({}, rub, size, fillColor, qMax(2, arraySize));
+    default:
+        return rhiCtx->dummyTexture({}, rub, size, fillColor);
+    }
+}
+
 } // namespace QSSGRhiHelpers
 
 void QSSGRhiShaderPipeline::addStage(const QRhiShaderStage &stage, StageFlags flags)
