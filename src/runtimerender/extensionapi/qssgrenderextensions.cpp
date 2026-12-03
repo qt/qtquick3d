@@ -72,6 +72,8 @@ static QSSGRhiRenderableTextureV2Ptr userPassRenderTarget(const QSSGRenderContex
 
     \sa getRhiResource()
 */
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
 QSSGFrameData::Result QSSGFrameData::getRenderResult(RenderResult id) const
 {
     const QSSGRhiRenderableTexture *res = nullptr;
@@ -82,6 +84,7 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(RenderResult id) const
 
     return res ? Result{ res->texture, res->depthStencil } : Result{};
 }
+QT_WARNING_POP
 #endif // QT_DEPRECATED_SINCE(6, 13)
 
 /*!
@@ -153,6 +156,8 @@ qsizetype QSSGFrameData::getAttachmentCount(QSSGResourceId userPassId) const
 
     \sa getRhiResource()
 */
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
 QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const
 {
     const QSSGRhiRenderableTextureV2Ptr res = userPassRenderTarget(*m_ctx, userPassId);
@@ -169,6 +174,7 @@ QSSGFrameData::Result QSSGFrameData::getRenderResult(QSSGResourceId userPassId, 
     qWarning() << "Requested attachment" << attachmentSelector << "but user pass only has" << res->colorAttachmentCount() << "attachments.";
     return {};
 }
+QT_WARNING_POP
 #endif // QT_DEPRECATED_SINCE(6, 13)
 
 // Whether the result is produced in the current frame, either because it was

@@ -88,11 +88,14 @@ public:
     };
 
 #if QT_DEPRECATED_SINCE(6, 13)
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
     struct QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead") Result
     {
         QRhiTexture *texture = nullptr;
         QRhiRenderBuffer *buffer = nullptr;
     };
+    QT_WARNING_POP
 #endif
 
     using TypeMask = QSSGRenderGraphObject::TypeT;
@@ -101,10 +104,13 @@ public:
     void scheduleRenderResults(RenderResults results) const;
 
 #if QT_DEPRECATED_SINCE(6, 13)
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
     QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead")
     Result getRenderResult(RenderResult id) const;
     QT_DEPRECATED_VERSION_X_6_13("Use getRhiResource() instead")
     Result getRenderResult(QSSGResourceId userPassId, AttachmentSelector attachment) const;
+    QT_WARNING_POP
 #endif
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(QSSGResourceId resourceId) const;
     [[nodiscard]] QSSGRhiResourceHandle getRhiResource(RenderResult id) const;
