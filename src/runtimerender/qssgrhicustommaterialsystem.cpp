@@ -5,6 +5,7 @@
 
 
 #include "qssgrhicustommaterialsystem_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 

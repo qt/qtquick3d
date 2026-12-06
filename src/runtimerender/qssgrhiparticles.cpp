@@ -5,6 +5,7 @@
 
 #include "qssgrhiparticles_p.h"
 #include "qssgrhicontext_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <qfloat16.h>
 

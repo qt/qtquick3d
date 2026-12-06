@@ -29,7 +29,7 @@
 #include <private/qqmlnotifier_p.h>
 #include <private/qlazilyallocated_p.h>
 #include <private/qssgrendergraphobject_p.h>
-#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
+#include <QtQuick3DUtils/private/qquick3dprofilerids_p.h>
 
 #include <QtCore/qpointer.h>
 

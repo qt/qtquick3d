@@ -18,6 +18,7 @@
 //
 
 #include <QtGui/qmatrix4x4.h>
+#include <QtCore/qpointer.h>
 
 #include "qssgrenderableobjects_p.h"
 

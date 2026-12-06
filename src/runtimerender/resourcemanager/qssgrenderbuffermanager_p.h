@@ -29,7 +29,6 @@
 #include <ssg/qssgrenderhelpers.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
 
-#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtCore/QMutex>
 #include <QtCore/qhash.h>

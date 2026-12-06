@@ -17,6 +17,7 @@
 // We mean it.
 //
 
+#include <QtQuick3DUtils/private/qquick3dprofilerids_p.h>
 #include <QtQuick3DRuntimeRender/private/qtquick3druntimerenderglobal_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderreflectionprobe_p.h>
 

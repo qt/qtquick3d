@@ -17,6 +17,7 @@
 // We mean it.
 //
 
+#include <QtQuick3DUtils/private/qquick3dprofilerids_p.h>
 #include <ssg/qssgrendercontextcore.h>
 
 #include <qsgtextureprovider.h>

@@ -6,6 +6,7 @@
 #include "heightfieldgeometry_p.h"
 
 #include <QtQml/qqmlcontext.h>
+#include <QtQml/qqmlfile.h>
 
 /*!
     \qmltype HeightFieldGeometry

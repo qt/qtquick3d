@@ -17,6 +17,7 @@
 
 #include <QtGui/QImageReader>
 #include <QtQml/qqmlcontext.h>
+#include <QtQml/qqmlfile.h>
 
 #include "uniformmodel.h"
 

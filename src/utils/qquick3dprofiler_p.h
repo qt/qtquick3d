@@ -17,6 +17,7 @@
 // We mean it.
 //
 
+#include <QtQuick3DUtils/private/qquick3dprofilerids_p.h>
 #include <QtCore/private/qabstractanimation_p.h>
 #include <QtQuick/private/qtquickglobal_p.h>
 #include <QtQuick3DUtils/private/qtquick3dutilsglobal_p.h>
@@ -44,10 +45,6 @@ struct QQuick3DProfiler {
 #define Q_QUICK3D_PROFILING_ENABLED false
 #define Q_QUICK3D_PROFILE_REGISTER_D(obj)
 #define Q_QUICK3D_PROFILE_REGISTER(obj)
-#define Q_QUICK3D_PROFILE_ID
-#define Q_QUICK3D_PROFILE_GET_ID
-#define Q_QUICK3D_PROFILE_ASSIGN_ID_SG(obj, bgnode)
-#define Q_QUICK3D_PROFILE_ASSIGN_ID(bgnode, obj)
 
 #else
 
@@ -60,15 +57,6 @@ struct QQuick3DProfiler {
 #define Q_QUICK3D_PROFILING_ENABLED (QQuick3DProfiler::featuresEnabled > 0)
 #define Q_QUICK3D_PROFILE_REGISTER_D(obj) d->profilingId = QQuick3DProfiler::registerObject(obj)
 #define Q_QUICK3D_PROFILE_REGISTER(obj) profilingId = QQuick3DProfiler::registerObject(obj)
-#define Q_QUICK3D_PROFILE_ID int profilingId = -1;
-#define Q_QUICK3D_PROFILE_GET_ID(Object) \
-    QQuick3DObjectPrivate::get(Object)->profilingId
-#define Q_QUICK3D_PROFILE_ASSIGN_ID_SG(obj, bgnode) \
-    if (bgnode) \
-        (bgnode)->profilingId = Q_QUICK3D_PROFILE_GET_ID(obj);
-#define Q_QUICK3D_PROFILE_ASSIGN_ID(bgnode, obj) \
-    (obj)->profilingId = (bgnode)->profilingId;
-
 
 struct Q_QUICK3DUTILS_EXPORT QQuick3DProfilerData
 {

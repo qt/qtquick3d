@@ -23,6 +23,7 @@
 #include <QWaitCondition>
 #include <QMutex>
 #include <QTemporaryFile>
+#include <QElapsedTimer>
 #if QT_CONFIG(opengl)
 #include <QOffscreenSurface>
 #include <QOpenGLContext>

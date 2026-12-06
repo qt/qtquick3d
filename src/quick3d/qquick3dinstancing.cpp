@@ -9,6 +9,7 @@
 #include <QXmlStreamReader>
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlFile>
+#include <QtCore/QFile>
 
 QT_BEGIN_NAMESPACE
 

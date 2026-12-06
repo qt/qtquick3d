@@ -6,6 +6,7 @@
 #include "qssgrenderpass_p.h"
 #include "qssgrhiquadrenderer_p.h"
 #include "qssglayerrenderdata_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 #include "qssgrendercontextcore.h"
 #include "qssgdebugdrawsystem_p.h"

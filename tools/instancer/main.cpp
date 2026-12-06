@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only WITH Qt-GPL-exception-1.0
 
 #include <QtQuick3D/private/qquick3dinstancing_p.h>
+#include <QtCore/qfile.h>
 
 extern void qt_writeInstanceTable(QIODevice *out, QQuick3DInstancing &instanceTable);
 

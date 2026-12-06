@@ -8,6 +8,7 @@
 #include "qquick3dscenemanager_p.h"
 #include "qquick3ditem2d_p.h"
 #include "qquick3dmodel_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtQuick3DRuntimeRender/private/qssgrendergraphobject_p.h>
 #include <ssg/qssgrenderextensions.h>

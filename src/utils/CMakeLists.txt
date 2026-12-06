@@ -25,6 +25,7 @@ qt_internal_add_module(Quick3DUtils
         qtquick3dutilsglobal_p.h
         qquick3dprofiler.cpp
         qquick3dprofiler_p.h
+        qquick3dprofilerids_p.h
         ../3rdparty/xatlas/xatlas.cpp ../3rdparty/xatlas/xatlas.h
         qssglightmapuvgenerator.cpp qssglightmapuvgenerator_p.h
         ../3rdparty/meshoptimizer/src/allocator.cpp

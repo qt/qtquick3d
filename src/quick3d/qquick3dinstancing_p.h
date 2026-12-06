@@ -24,6 +24,8 @@
 
 QT_BEGIN_NAMESPACE
 
+class QFile;
+
 class QQuick3DInstancingPrivate : public QQuick3DObjectPrivate
 {
 public:

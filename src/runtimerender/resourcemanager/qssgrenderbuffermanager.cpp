@@ -5,6 +5,7 @@
 
 
 #include "qssgrenderbuffermanager_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderloadedtexture_p.h>
 

@@ -3,6 +3,7 @@
 // Qt-Security score:significant reason:default
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderskymaterialmanager_p.h>
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderskymaterial_p.h>
 #include <QtQuick3DRuntimeRender/private/qssglayerrenderdata_p.h>

@@ -13,6 +13,7 @@
 #include <QtGui/qquaternion.h>
 #include <QtCore/qdir.h>
 #include <QtQml/qqmlcontext.h>
+#include <QtQml/qqmlfile.h>
 
 #include <iterator>
 

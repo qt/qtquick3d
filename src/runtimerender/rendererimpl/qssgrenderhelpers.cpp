@@ -5,6 +5,7 @@
 
 #include "qssgdebugdrawsystem_p.h"
 #include "qssgrenderhelpers_p.h"
+#include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrhiresourcehandle_p.h>
 
 #include "qssgrenderer_p.h"
