@@ -5,6 +5,9 @@
 
 
 #include "qssgrenderbuffermanager_p.h"
+#include "qssgrendermesh_p.h"
+#include "qssgrendershadercache_p.h"
+#include "../graphobjects/qssgrenderuserpass_p.h"
 #include <QtQuick3DUtils/private/qquick3dprofiler_p.h>
 
 #include <QtQuick3DRuntimeRender/private/qssgrenderloadedtexture_p.h>

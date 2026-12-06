@@ -29,6 +29,7 @@
 #include "../qssgshadermapkey_p.h"
 #include "../qssgrenderpickresult_p.h"
 #include "../graphobjects/qssgrenderroot_p.h"
+#include "../graphobjects/qssgrenderuserpass_p.h"
 #include "../graphobjects/qssgrendermodel_p.h"
 #include "../graphobjects/qssgrenderdefaultmaterial_p.h"
 #include "../graphobjects/qssgrendercustommaterial_p.h"

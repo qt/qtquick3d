@@ -4,6 +4,7 @@
 
 
 #include "qssgrenderextensions.h"
+#include "../graphobjects/qssgrenderuserpass_p.h"
 #include "private/qssgassert_p.h"
 #include "private/qssglayerrenderdata_p.h"
 #include "private/qssgrenderimage_p.h"
