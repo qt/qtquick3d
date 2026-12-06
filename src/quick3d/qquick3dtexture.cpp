@@ -10,6 +10,7 @@
 #include <QtQml/QQmlFile>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/private/qquickitem_p.h>
+#include <QtQuick/private/qsgadaptationlayer_p.h>
 #include <QSGTextureProvider>
 #include <QtCore/qmath.h>
 
