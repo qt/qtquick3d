@@ -5,19 +5,6 @@
 
 #include <QtCore/qdir.h>
 
-#include <QtQml/qqmllist.h>
-
-#include <QtQuick3D/private/qquick3dsceneenvironment_p.h>
-#include <QtQuick3D/private/qquick3dprincipledmaterial_p.h>
-#include <QtQuick3D/private/qquick3dviewport_p.h>
-#include <QtQuick3D/private/qquick3dscenerenderer_p.h>
-#include <QtQuick3D/private/qquick3dscenemanager_p.h>
-#include <QtQuick3D/private/qquick3dperspectivecamera_p.h>
-
-#include <QtQuick3D/private/qquick3dspotlight_p.h>
-#include <QtQuick3D/private/qquick3ddirectionallight_p.h>
-#include <QtQuick3D/private/qquick3dpointlight_p.h>
-
 #include <QtQuick3DUtils/private/qqsbcollection_p.h>
 
 #include <private/qssgrenderer_p.h>
@@ -25,6 +12,8 @@
 #include <private/qssgrhiparticles_p.h>
 #include <private/qssgrhicustommaterialsystem_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderroot_p.h>
+#include <QtQuick3DRuntimeRender/private/qssgrenderbuffermanager_p.h>
+#include <ssg/qssgrendercontextcore.h>
 
 #include <rhi/qshaderbaker.h>
 
@@ -37,8 +26,6 @@ static inline void qDryRunPrintQsbcAdd(const QByteArray &id)
 
 GenShaders::GenShaders()
 {
-    sceneManager.reset(new QQuick3DSceneManager);
-
     rhi.reset(QRhi::create(QRhi::Null, nullptr));
     QRhiCommandBuffer *cb;
     rhi->beginOffscreenFrame(&cb);

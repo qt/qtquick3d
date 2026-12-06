@@ -13,7 +13,6 @@
 
 QT_BEGIN_NAMESPACE
 class QDir;
-class QQuick3DSceneManager;
 QT_END_NAMESPACE
 
 struct GenShaders
@@ -25,6 +24,4 @@ struct GenShaders
 
     QScopedPointer<QRhi> rhi;
     std::shared_ptr<QSSGRenderContextInterface> renderContext;
-
-    QScopedPointer<QQuick3DSceneManager> sceneManager;
 };

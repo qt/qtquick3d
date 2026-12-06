@@ -23,7 +23,6 @@ function(_qt_internal_quick3d_generate_resource_from_qrc target resource_name)
         DEPENDS
             "${generatedResourceFile}"
             $<TARGET_FILE:${QT_CMAKE_EXPORT_NAMESPACE}::rcc>
-            $<TARGET_FILE:${QT_CMAKE_EXPORT_NAMESPACE}::shadergen>
         COMMENT
             "RCC ${resource_name}"
         VERBATIM

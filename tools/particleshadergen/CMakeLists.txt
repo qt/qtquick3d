@@ -14,9 +14,6 @@ qt_internal_add_tool(${target_name}
     LIBRARIES
         Qt::Gui
         Qt::GuiPrivate
-        Qt::Qml
-        Qt::QmlPrivate
-        Qt::Quick3DPrivate
         Qt::Quick3DRuntimeRender
         Qt::Quick3DRuntimeRenderPrivate
         Qt::ShaderToolsPrivate
