@@ -9,6 +9,7 @@
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
 #include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
 #include <QtQuick3D/private/qquick3dobject_p.h>
+#include <QtQml/qqmlcontext.h>
 #if QT_CONFIG(mimetype)
 #include <QtCore/qmimedatabase.h>
 #endif

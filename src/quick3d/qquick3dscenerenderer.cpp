@@ -51,6 +51,8 @@
 #include <QtCore/QObject>
 #include <QtCore/qqueue.h>
 
+#include <QtQml/qqmlcontext.h>
+
 QT_BEGIN_NAMESPACE
 
 Q_TRACE_PREFIX(qtquick3d,

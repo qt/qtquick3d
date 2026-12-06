@@ -26,7 +26,6 @@
 #include "qquick3dscenemanager_p.h"
 
 #include <private/qobject_p.h>
-#include <private/qquickstate_p.h>
 #include <private/qqmlnotifier_p.h>
 #include <private/qlazilyallocated_p.h>
 #include <private/qssgrendergraphobject_p.h>
@@ -37,6 +36,9 @@
 QT_BEGIN_NAMESPACE
 
 class QQuick3DItem2D;
+class QQuickState;
+class QQuickStateGroup;
+class QQuickTransition;
 
 class Q_QUICK3D_EXPORT QQuick3DObjectPrivate : public QObjectPrivate
 {

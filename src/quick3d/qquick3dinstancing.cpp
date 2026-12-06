@@ -7,6 +7,7 @@
 #include <QtQuick3DRuntimeRender/private/qssgrenderinstancetable_p.h>
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 #include <QXmlStreamReader>
+#include <QtQml/QQmlContext>
 #include <QtQml/QQmlFile>
 
 QT_BEGIN_NAMESPACE

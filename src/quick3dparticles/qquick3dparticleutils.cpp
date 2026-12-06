@@ -12,6 +12,7 @@
 #include <QtQuick3D/QQuick3DGeometry>
 #include <QtGui/qquaternion.h>
 #include <QtCore/qdir.h>
+#include <QtQml/qqmlcontext.h>
 
 #include <iterator>
 

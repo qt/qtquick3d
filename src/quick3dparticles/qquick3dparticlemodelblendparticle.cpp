@@ -8,6 +8,7 @@
 #include "qquick3dparticlerandomizer_p.h"
 
 #include <QtCore/qdir.h>
+#include <QtQml/qqmlcontext.h>
 #include <QtQml/qqmlfile.h>
 
 #include <QtQuick3D/private/qquick3dobject_p.h>

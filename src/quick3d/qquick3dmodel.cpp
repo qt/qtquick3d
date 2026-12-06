@@ -16,6 +16,7 @@
 
 #include <QtQuick3DUtils/private/qssgutils_p.h>
 
+#include <QtQml/QQmlContext>
 #include <QtQml/QQmlFile>
 
 QT_BEGIN_NAMESPACE

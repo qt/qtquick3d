@@ -5,6 +5,8 @@
 
 #include "heightfieldgeometry_p.h"
 
+#include <QtQml/qqmlcontext.h>
+
 /*!
     \qmltype HeightFieldGeometry
     \inqmlmodule QtQuick3D.Helpers
