@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only WITH Qt-GPL-exception-1.0
 
 #include "genshaders.h"
+#include <QtQuick3D/private/qquick3dinstancing_p.h>
 
 #include <QtCore/qdir.h>
 

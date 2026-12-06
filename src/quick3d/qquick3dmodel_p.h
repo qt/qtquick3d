@@ -19,8 +19,8 @@
 
 #include <QtQuick3D/private/qquick3dnode_p.h>
 #include <QtQuick3D/private/qquick3dmaterial_p.h>
-#include <QtQuick3D/private/qquick3dgeometry_p.h>
-#include <QtQuick3D/private/qquick3dinstancing_p.h>
+#include <QtQuick3D/qquick3dgeometry.h>
+#include <QtQuick3D/qquick3dinstancing.h>
 #include <QtQuick3D/private/qquick3dskeleton_p.h>
 #include <QtQuick3D/private/qquick3dskin_p.h>
 #include <QtQuick3D/private/qquick3dbakedlightmap_p.h>
