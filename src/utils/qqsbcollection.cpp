@@ -114,7 +114,7 @@ void QQsbCollection::writeEndHeader(QDataStream &ds, qint64 startPos, quint8 ver
 void QQsbCollection::writeEndHeader(QIODevice *device, const EntryMap &entries)
 {
     if (!device->atEnd()) {
-        device->seek(device->size() - 1);
+        device->seek(device->size());
         Q_ASSERT(device->atEnd());
     }
     QDataStream ds(device);
