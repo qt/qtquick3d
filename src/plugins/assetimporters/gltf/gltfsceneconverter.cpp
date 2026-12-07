@@ -889,8 +889,7 @@ void GltfSceneConverter::setMaterialProperties(QSSGSceneDesc::Material &target, 
                         volume.attenuationDistance);
         }
         setProperty(target, "attenuationColor", &QQuick3DPrincipledMaterial::setAttenuationColor,
-                    QColor::fromRgbF(volume.attenuationColor.x(), volume.attenuationColor.y(),
-                                     volume.attenuationColor.z()));
+                    QSSGUtils::color::linearTosRGB(QVector4D(volume.attenuationColor, 1.0f)));
     }
 
     // KHR_materials_ior
@@ -1222,11 +1221,11 @@ void GltfSceneConverter::setLightProperties(QSSGSceneDesc::Light &target, const 
 {
     using QSSGSceneDesc::setProperty;
 
-    // Brightness is the largest component of color * intensity
+    // Brightness is the largest component of color * intensity.
+    // glTF colors are linear, Qt Quick colors are sRGB
     const QVector3D scaledColor = source.color * source.intensity;
     const float brightness = qMax(qMax(1.0f, scaledColor.x()), qMax(scaledColor.y(), scaledColor.z()));
-    const QColor color = QColor::fromRgbF(scaledColor.x() / brightness, scaledColor.y() / brightness,
-                                          scaledColor.z() / brightness);
+    const QColor color = QSSGUtils::color::linearTosRGB(QVector4D(scaledColor / brightness, 1.0f));
     setProperty(target, "color", &QQuick3DAbstractLight::setColor, color);
     setProperty(target, "brightness", &QQuick3DAbstractLight::setBrightness, brightness);
 
