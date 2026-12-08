@@ -312,6 +312,7 @@ public:
     bool preSyncNeeded = false;
     bool culled;
     bool sharedResource = false;
+    bool inDestructor = false;
     QQuick3DItem2D *contentItem2d = nullptr;
     ConnectionMap connectionMap;
     Q_QUICK3D_PROFILE_ID

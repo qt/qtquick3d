@@ -82,6 +82,7 @@ QQuick3DObject::QQuick3DObject(QQuick3DObject *parent)
 QQuick3DObject::~QQuick3DObject()
 {
     Q_D(QQuick3DObject);
+    d->inDestructor = true;
     // XXX todo - optimize
     while (!d->childItems.isEmpty())
         d->childItems.constFirst()->setParentItem(nullptr);
