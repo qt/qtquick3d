@@ -27,7 +27,7 @@ QT_BEGIN_NAMESPACE
 class Q_QUICK3D_EXPORT QQuick3DSkin : public QQuick3DObject
 {
     Q_OBJECT
-    Q_PROPERTY(QQmlListProperty<QQuick3DNode> joints READ joints)
+    Q_PROPERTY(QQmlListProperty<QQuick3DNode> joints READ joints NOTIFY jointsChanged)
     Q_PROPERTY(QList<QMatrix4x4> inverseBindPoses READ inverseBindPoses WRITE setInverseBindPoses NOTIFY inverseBindPosesChanged)
 
     QML_NAMED_ELEMENT(Skin)
@@ -44,6 +44,7 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void inverseBindPosesChanged();
+    Q_REVISION(6, 14) void jointsChanged();
 
 private:
     static void qmlAppendJoint(QQmlListProperty<QQuick3DNode> *list, QQuick3DNode *joint);

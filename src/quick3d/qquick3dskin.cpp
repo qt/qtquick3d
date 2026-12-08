@@ -110,6 +110,7 @@ void QQuick3DSkin::qmlAppendJoint(QQmlListProperty<QQuick3DNode> *list, QQuick3D
     self->m_joints.push_back(joint);
     self->m_dirtyJoints.insert(joint);
     self->update();
+    emit self->jointsChanged();
 }
 
 QQuick3DNode *QQuick3DSkin::qmlJointAt(QQmlListProperty<QQuick3DNode> *list, qsizetype index)
@@ -138,6 +139,7 @@ void QQuick3DSkin::qmlClearJoints(QQmlListProperty<QQuick3DNode> *list)
     self->m_dirtyJoints.clear();
     self->m_removedJoints.clear();
     self->update();
+    emit self->jointsChanged();
 }
 
 
