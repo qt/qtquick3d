@@ -2809,8 +2809,16 @@ void QSSGMaterialShaderGenerator::setRhiMaterialProperties(const QSSGRenderConte
         const size_t lightDataSize = lightCount * sizeof(QSSGShaderLightData);
         const size_t directionalLightDataSize = directionalLightCount * sizeof(QSSGShaderDirectionalLightData);
 
-        memcpy(ubufData + shaders.ub0LightDataOffset(), &lightsUniformData, lightDataSize);
-        memcpy(ubufData + shaders.ub0DirectionalLightDataOffset(), &directionalLightsUniformData, directionalLightDataSize);
+        // Zero the unused light slots, so that the light data is the same in every
+        // draw call that has the same lights. With OpenGL, the backend can then skip
+        // re-sending it.
+        char *lightsDst = ubufData + shaders.ub0LightDataOffset();
+        memcpy(lightsDst, &lightsUniformData, lightDataSize);
+        memset(lightsDst + lightDataSize, 0, sizeof(QSSGShaderLightsUniformData) - lightDataSize);
+        char *directionalLightsDst = ubufData + shaders.ub0DirectionalLightDataOffset();
+        memcpy(directionalLightsDst, &directionalLightsUniformData, directionalLightDataSize);
+        memset(directionalLightsDst + directionalLightDataSize, 0,
+               sizeof(QSSGShaderDirectionalLightsUniformData) - directionalLightDataSize);
     }
 
     shaders.setUniform(ubufData, "qt_light_ambient_total", &theLightAmbientTotal, 3 * sizeof(float), &cui.light_ambient_totalIdx);
