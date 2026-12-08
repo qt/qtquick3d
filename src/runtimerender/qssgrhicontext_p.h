@@ -627,8 +627,8 @@ private:
 
     // transient (per-object) data; pointers are all non-owning
     bool m_lightsEnabled = false;
-    QSSGShaderLightsUniformData m_lightsUniformData;
-    QSSGShaderDirectionalLightsUniformData m_directionalLightsUniformData;
+    QSSGShaderLightsUniformData m_lightsUniformData = {};
+    QSSGShaderDirectionalLightsUniformData m_directionalLightsUniformData = {};
     QRhiTexture *m_shadowMapAtlasTexture = nullptr;
     QRhiTexture *m_shadowMapBlueNoiseTexture = nullptr;
     QRhiTexture *m_lightProbeTexture = nullptr;
