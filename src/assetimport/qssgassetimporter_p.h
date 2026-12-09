@@ -61,13 +61,7 @@ public:
     // empty. Returns an empty string on success, the error otherwise.
     virtual QString import(const QUrl &url,
                            const QJsonObject &options,
-                           QSSGSceneDescV2::Component &component)
-    {
-        Q_UNUSED(url);
-        Q_UNUSED(options);
-        Q_UNUSED(component);
-        return QStringLiteral("%1 does not build a v2 scene description").arg(name());
-    }
+                           QSSGSceneDescV2::Component &component) = 0;
 };
 
 QT_END_NAMESPACE

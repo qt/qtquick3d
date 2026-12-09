@@ -1709,9 +1709,18 @@ void Object::pushProperties()
     pushExtra();
 }
 
+void Object::setObjectName(const QByteArray &name)
+{
+    m_objectName = name;
+    if (m_obj)
+        m_obj->setObjectName(QString::fromUtf8(name));
+}
+
 void Object::bindCreated(QObject *live, Component *owner, bool created)
 {
     bindLive(live, owner);
+    if (!m_objectName.isEmpty())
+        live->setObjectName(QString::fromUtf8(m_objectName));
     // Objects go through the parser status calls as the QML engine would
     // take them through: a Timeline, a particle system or a Repeater3D only
     // starts working once completed. An object the QML engine instantiated
@@ -2050,7 +2059,7 @@ void Object::handleLivePropertyChanged(int metaPropIndex)
 
 void Object::startObserving()
 {
-    if (!m_agent)
+    if (!m_agent || (m_component && !m_component->isObservingLive()))
         return;
     m_agent->connectNotifySignals();
     // An importer's live children belong to its document.
@@ -3185,6 +3194,12 @@ QUrl Component::livePayloadUrl(const QString &name)
     if (!m_livePayloads)
         m_livePayloads = std::make_unique<LivePayloads>();
     return m_livePayloads->urlFor(name, it.value());
+}
+
+void Component::dropPayloadData()
+{
+    for (QByteArray &data : m_payloads)
+        data = QByteArray();
 }
 
 QUrl Component::payloadUrlForLive(const QUrl &liveUrl) const

@@ -156,7 +156,8 @@ public:
     void setId(const QByteArray &id);
 
     QByteArray objectName() const { return m_objectName; }
-    void setObjectName(const QByteArray &name) { m_objectName = name; }
+    // Also sets the live object's objectName.
+    void setObjectName(const QByteArray &name);
 
     QByteArray typeName() const { return m_typeName; }
     Kind kind() const { return m_kind; }
@@ -556,6 +557,18 @@ public:
     void setPropertyChangedCallback(PropertyChangedCallback callback) { m_propertyChanged = std::move(callback); }
     void notifyPropertyChanged(Object *object, const QByteArray &name, const QVariant &oldValue);
 
+    // Turned off by users that never read changes back, such as the runtime
+    // loader, to save the connections. Set before createLiveTree().
+    void setObservingLive(bool observing) { m_observingLive = observing; }
+    bool isObservingLive() const { return m_observingLive; }
+
+    // Drops the bytes of the payloads, keeping what the live objects were
+    // given for them (registered meshes, files). For users that only
+    // instantiate a description, such as the runtime loader, so a mesh is not
+    // held twice. The payloads keep their names but are empty afterwards, so
+    // the description can no longer be saved or exported.
+    void dropPayloadData();
+
     // Called on every sync in either direction, so it must be cheap.
     using SyncPolicy = std::function<SyncMode(const Object *, const QByteArray &)>;
     void setSyncPolicy(SyncPolicy policy) { m_syncPolicy = std::move(policy); }
@@ -603,6 +616,7 @@ private:
     QHash<QObject *, Object *> m_byLive;
     PropertyChangedCallback m_propertyChanged;
     SyncPolicy m_syncPolicy;
+    bool m_observingLive = true;
     ImportInstantiatedCallback m_importInstantiated;
 
     friend class Object;

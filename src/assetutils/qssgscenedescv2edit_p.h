@@ -18,9 +18,11 @@
 
 #include <QtQuick3DAssetUtils/private/qtquick3dassetutilsglobal_p.h>
 
+#include <QtCore/qjsonobject.h>
+#include <QtCore/qurl.h>
+
 QT_BEGIN_NAMESPACE
 
-class QJsonObject;
 class QString;
 
 namespace QSSGSceneDescV2 {
@@ -34,11 +36,23 @@ class Component;
 // "Material", "Texture", "Light", "Camera", "Transform" for a plain node,
 // and so on). A property value is a reference ({"<category>": "<name>"}), a
 // list of them, a file ({"url": "<path>"}, relative to sourceDir; an
-// image file of a texture is carried as a payload), an array of numbers
+// image file of a texture is carried as a payload unless
+// referencesImageFiles(changes)), an array of numbers
 // for a vector or color property, or a plain value, which is converted to
 // the property's type (enum values by their key).
 Q_QUICK3DASSETUTILS_EXPORT void applyEdit(Component &component, const QJsonObject &changes,
                                           const QString &sourceDir);
+
+// The import option that has a texture refer to the image file it is made
+// from instead of carrying the file as a payload. A live tree sets it, as a
+// payload is copied to a temporary file and kept in memory for as long as
+// the description lives; balsam does not, as it writes the images out next
+// to the QML anyway.
+Q_QUICK3DASSETUTILS_EXPORT bool referencesImageFiles(const QJsonObject &options);
+// Returns options with that option set, or removed when on is false.
+Q_QUICK3DASSETUTILS_EXPORT QJsonObject setReferencesImageFiles(QJsonObject options, bool on);
+// The URL of a file path, a qrc: URL for a resource path (":/...").
+Q_QUICK3DASSETUTILS_EXPORT QUrl fileUrl(const QString &path);
 
 } // namespace QSSGSceneDescV2
 

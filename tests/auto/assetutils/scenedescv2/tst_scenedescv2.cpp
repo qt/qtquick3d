@@ -30,12 +30,14 @@
 #include <QtQml/private/qqmlmetatype_p.h>
 #include <QtQml/private/qqmltype_p.h>
 #include <QtGui/qfont.h>
+#include <QtCore/qjsonarray.h>
+#include <QtCore/qjsonobject.h>
 #include <QtCore/qregularexpression.h>
 
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2keyframes_p.h>
-#include <QtQuick3DAssetUtils/private/qssgscenedescv2qml_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2qml_p.h>
 #include <QtCore/qeasingcurve.h>
 
 #include <QtCore/qcborstreamwriter.h>
@@ -147,6 +149,7 @@ private slots:
     void qmlExportAssetKeepsFileOnFailure();
     void qmlExportDefaultFont();
     void qmlExportMaterialVariants();
+    void editReplacesVariantMaterials();
     void qmlExportLayersWithoutRootId();
     void qmlExportFont();
     void declaredProperties();
@@ -208,6 +211,7 @@ private slots:
     void payloadNames();
     void qmlExportPayloads();
     void payloadsLive();
+    void dropPayloadData();
 
 private:
     bool m_quick3dRegistered = false;
@@ -4737,6 +4741,39 @@ void tst_SceneDescV2::qmlExportMaterialVariants()
     QCOMPARE(baseColor(), QColor(Qt::red));
 }
 
+// An edit list that replaces a material updates the variants naming it, so
+// they keep one material per subset.
+void tst_SceneDescV2::editReplacesVariantMaterials()
+{
+    std::unique_ptr<Component> scene = makeAssetScene();
+    for (const char *id : { "red", "blue" }) {
+        auto material = std::make_unique<Resource>(QByteArrayLiteral("PrincipledMaterial"));
+        material->setId(id);
+        material->setObjectName(QByteArray(id).toUpper());
+        scene->addResource(std::move(material));
+    }
+    auto *quad = static_cast<Node *>(scene->objectById("quad"));
+    quad->setProperty("materials", QVariant::fromValue(QByteArrayList { "red" }), Property::IsObjectRefList);
+    quad->setMetadata({ { QStringLiteral("variantMaterials"),
+                          QVariantMap { { QStringLiteral("Red"), QStringList { "red" } },
+                                        { QStringLiteral("Blue"), QStringList { "blue" } } } } });
+    scene->rebuildIndex();
+
+    const QJsonObject changes { { QStringLiteral("editList"),
+                                  QJsonArray { QJsonObject { { QStringLiteral("command"), QStringLiteral("add") },
+                                                             { QStringLiteral("type"), QStringLiteral("Material") },
+                                                             { QStringLiteral("name"), QStringLiteral("RED") } } } } };
+    applyEdit(*scene, changes, QString());
+
+    const QByteArrayList materials = quad->property("materials")->value().value<QByteArrayList>();
+    QCOMPARE(materials.size(), 1);
+    QVERIFY(materials.first() != "red");
+    QVERIFY(scene->objectById(materials.first()));
+    const QVariantMap variants = quad->metadata().value(QStringLiteral("variantMaterials")).toMap();
+    QCOMPARE(variants.value(QStringLiteral("Red")).toStringList(), QStringList { QString::fromUtf8(materials.first()) });
+    QCOMPARE(variants.value(QStringLiteral("Blue")).toStringList(), QStringList { QStringLiteral("blue") });
+}
+
 void tst_SceneDescV2::qmlExportTimeline()
 {
     if (!m_quick3dRegistered)
@@ -5043,6 +5080,29 @@ void tst_SceneDescV2::qmlExportPayloads()
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("needs a local baseUrl")));
     const QString detached = toQml(*scene);
     QVERIFY2(detached.contains(QLatin1StringView("source: \"payload:meshes/cube.mesh\"")), qPrintable(detached));
+}
+
+// Once the live tree is built, the payload bytes can go; the live objects keep
+// what they were given.
+void tst_SceneDescV2::dropPayloadData()
+{
+    if (!m_quick3dRegistered)
+        QSKIP("QtQuick3D QML types are not registered in this environment");
+
+    QScopedPointer<QObject> sceneParentHolder(makeSceneParent());
+    auto *sceneParent = qobject_cast<QQuick3DObject *>(sceneParentHolder.data());
+    QVERIFY(sceneParent);
+
+    std::unique_ptr<Component> scene = makePayloadScene();
+    QVERIFY(scene->createLiveTree(sceneParent));
+    scene->dropPayloadData();
+    QVERIFY(scene->payload(QStringLiteral("meshes/cube.mesh")).isEmpty());
+    QVERIFY(scene->hasPayload(QStringLiteral("meshes/cube.mesh")));
+
+    const QUrl liveMesh = scene->objectById("model")->liveObject()->property("source").toUrl();
+    QVERIFY(QSSGBufferManager::loadMeshData(QSSGRenderPath(liveMesh.toString())).isValid());
+    const QUrl liveImage = scene->objectById("tex")->liveObject()->property("source").toUrl();
+    QVERIFY(QFileInfo(liveImage.toLocalFile()).size() > 0);
 }
 
 void tst_SceneDescV2::payloadsLive()

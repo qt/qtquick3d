@@ -5,9 +5,11 @@
 #include "gltfsceneconverter.h"
 #include "gltfmeshbuilder.h"
 
-#include <QtQuick3DAssetUtils/private/qssgqmlutilities_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2keyframes_p.h>
 #include <QtQuick3DGltf/private/qssggltfparser_p.h>
 
+#include <QtQuick3D/private/qquick3dinstancing_p.h>
 #include <QtQuick3D/private/qquick3dmodel_p.h>
 #include <QtQuick3D/private/qquick3dmorphtarget_p.h>
 #include <QtQuick3D/private/qquick3dnode_p.h>
@@ -25,13 +27,16 @@
 #if QT_CONFIG(concurrent)
 #include <QtConcurrent/qtconcurrentmap.h>
 #endif
+#include <QtCore/qbuffer.h>
 #include <QtCore/qdir.h>
+#include <QtCore/qfile.h>
 #include <QtCore/qmath.h>
 #include <QtGui/qimagereader.h>
 
 QT_BEGIN_NAMESPACE
 
 using namespace QSSGGltf;
+using namespace Qt::StringLiterals;
 
 namespace {
 
@@ -105,6 +110,7 @@ GltfSceneConverter::Options GltfSceneConverter::parseOptions(const QJsonObject &
         options = it->toObject();
 
     Options result;
+    result.referenceImageFiles = QSSGSceneDescV2::referencesImageFiles(optionsObject);
     result.designStudioWorkarounds = checkBooleanOption(QLatin1StringView("designStudioWorkarounds"), options);
     result.joinIdenticalVertices = checkBooleanOption(QLatin1StringView("joinIdenticalVertices"), options, true);
     result.useFloatJointIndices = checkBooleanOption(QLatin1StringView("useFloatJointIndices"), options);
@@ -135,11 +141,111 @@ GltfSceneConverter::Options GltfSceneConverter::parseOptions(const QJsonObject &
     return result;
 }
 
+
+GltfSceneConverter::Node *GltfSceneConverter::addNode(Node &parent, const QByteArray &typeName)
+{
+    return parent.addChild(std::make_unique<Node>(typeName));
+}
+
+GltfSceneConverter::Resource *GltfSceneConverter::addResource(const QByteArray &typeName)
+{
+    return m_component->addResource(std::make_unique<Resource>(typeName));
+}
+
+void GltfSceneConverter::setName(Object &object, const QString &name)
+{
+    m_names.insert(&object, name);
+}
+
+void GltfSceneConverter::setReference(Object &object, const QByteArray &property, Object *target)
+{
+    object.setProperty(property, QByteArray(), QSSGSceneDescV2::Property::IsObjectRef);
+    m_references.append({ &object, property, { target }, false });
+}
+
+void GltfSceneConverter::setReferences(Object &object, const QByteArray &property, const QList<Object *> &targets)
+{
+    // An empty list is left out, as nothing is lost by it
+    if (targets.isEmpty())
+        return;
+    object.setProperty(property, QVariant::fromValue(QByteArrayList()), QSSGSceneDescV2::Property::IsObjectRefList);
+    m_references.append({ &object, property, targets, true });
+}
+
+// Ids are made from the names in tree order first, then for the resources,
+// so that the names a reader recognizes get the plain id, and then the
+// references are written with them.
+void GltfSceneConverter::assignIds()
+{
+    const auto assign = [this](Object &object) {
+        // A name starting with '*' is kept as the name, but makes a poor id.
+        const QString name = m_names.value(&object);
+        if (!name.isEmpty())
+            object.setObjectName(name.toUtf8());
+        const bool named = !name.isEmpty() && !name.startsWith(u'*');
+        object.setId(m_importNames.id(named ? name : QString::fromUtf8(object.typeName())));
+    };
+    const std::function<void(Node &)> assignTree = [&](Node &node) {
+        assign(node);
+        for (const std::unique_ptr<Node> &child : node.children())
+            assignTree(*child);
+    };
+    assignTree(*m_root);
+    for (Resource *resource : m_component->resources()) {
+        assign(*resource);
+        if (resource->typeName() == "Timeline") {
+            for (const std::unique_ptr<Object> &clip : resource->ownedObjects(QByteArrayLiteral("animations")))
+                clip->setId(m_importNames.id(m_names.value(resource) + "Animation"_L1));
+        }
+    }
+
+    for (const Reference &reference : std::as_const(m_references)) {
+        QByteArrayList ids;
+        for (const Object *target : reference.targets)
+            ids.append(target->id());
+        if (reference.list)
+            reference.object->setProperty(reference.property, QVariant::fromValue(ids),
+                                          QSSGSceneDescV2::Property::IsObjectRefList);
+        else
+            reference.object->setProperty(reference.property, ids.value(0), QSSGSceneDescV2::Property::IsObjectRef);
+    }
+
+    for (const auto &[group, target] : std::as_const(m_groupTargets))
+        group->setTargetId(target->id());
+
+    for (auto it = m_variantMaterials.cbegin(); it != m_variantMaterials.cend(); ++it) {
+        QVariantMap variants;
+        for (qsizetype i = 0; i < it.value().size(); ++i) {
+            QStringList ids;
+            for (const Object *material : it.value().at(i))
+                ids.append(QString::fromUtf8(material->id()));
+            variants.insert(m_materialVariants.at(i), ids);
+        }
+        it.key()->setMetadata({ { u"variantMaterials"_s, variants } });
+    }
+
+    // Named after the instancing they belong to
+    for (const auto &[instancing, table] : std::as_const(m_instanceTables)) {
+        QByteArray data;
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::WriteOnly);
+        const int count = int(table.size() / qsizetype(sizeof(QQuick3DInstancing::InstanceTableEntry)));
+        if (!QQuick3DFileInstancing::writeInstanceTable(&buffer, table, count)) {
+            qCWarning(lcQuick3DGltf) << "Cannot write the instance table of" << instancing->id();
+            continue;
+        }
+        const QString name = m_importNames.payload(u"instances/"_s, QString::fromUtf8(instancing->id()), u".bin"_s);
+        m_component->setPayload(name, data);
+        instancing->setProperty("source", QSSGSceneDescV2::Component::payloadUrl(name),
+                                QSSGSceneDescV2::Property::IsUrl);
+    }
+}
+
 QString GltfSceneConverter::convert(const QSSGGltfDocument &document, const QJsonObject &optionsObject,
-                                    const QFileInfo &sourceFile, QSSGSceneDesc::Scene &targetScene)
+                                    QSSGSceneDescV2::Component &target)
 {
     m_document = &document;
-    m_scene = &targetScene;
+    m_component = &target;
     m_options = parseOptions(optionsObject);
     if (!m_options.materialVariant.isEmpty()) {
         m_options.materialVariantIndex = int(document.materialVariants.indexOf(m_options.materialVariant));
@@ -150,33 +256,14 @@ QString GltfSceneConverter::convert(const QSSGGltfDocument &document, const QJso
         }
     }
     // Baking one variant leaves nothing to switch between
-    if (m_options.materialVariant.isEmpty())
-        targetScene.materialVariants = document.materialVariants;
-    m_nodeMap.clear();
-    m_meshMap.clear();
-    m_materialMap.clear();
-    m_textureMap.clear();
-    m_textureDataMap.clear();
-    m_skinMap.clear();
-    m_meshUsedPrimitives.clear();
-    m_meshMorphInfo.clear();
-    m_morphTargetMap.clear();
-    m_builtMeshes.clear();
+    m_materialVariants = m_options.materialVariant.isEmpty() ? document.materialVariants : QStringList();
 
-    targetScene.sourceDir = sourceFile.path();
-    // For simplicity, and convenience, we'll just use the file path as the id.
-    targetScene.id = sourceFile.canonicalFilePath();
-
-    if (!targetScene.root) {
-        auto root = new QSSGSceneDesc::Node(QByteArrayLiteral("Root"), QSSGSceneDesc::Node::Type::Transform,
-                                            QSSGSceneDesc::Node::RuntimeType::Node);
-        QSSGSceneDesc::addNode(targetScene, *root);
-    }
+    m_root = target.addRoot(std::make_unique<Node>(QByteArrayLiteral("Node")));
+    setName(*m_root, u"Root"_s);
 
     if (!qFuzzyCompare(m_options.globalScaleValue, 1.0f) && !qFuzzyIsNull(m_options.globalScaleValue)) {
         const float gscale = m_options.globalScaleValue;
-        QSSGSceneDesc::setProperty(*targetScene.root, "scale", &QQuick3DNode::setScale,
-                                   QVector3D { gscale, gscale, gscale });
+        set(*m_root, "scale", QVector3D { gscale, gscale, gscale });
     }
 
     int sceneIndex = document.scene;
@@ -213,22 +300,31 @@ QString GltfSceneConverter::convert(const QSSGGltfDocument &document, const QJso
     }
 
     for (const int nodeIndex : document.scenes.at(sceneIndex).nodes)
-        processNode(nodeIndex, *targetScene.root);
+        processNode(nodeIndex, *m_root);
 
     // Skins can only be resolved once all joint nodes exist
     convertSkins();
     convertAnimations();
 
+    if (!m_materialVariants.isEmpty())
+        m_root->setMetadata({ { u"materialVariants"_s, QVariant(m_materialVariants) } });
+
+    assignIds();
+    target.rebuildIndex();
     return QString();
 }
 
 void GltfSceneConverter::convertSkins()
 {
+    // A skin missing a joint would have its joints, inverse bind poses and
+    // the vertex joint indices out of step, so it is dropped and its models
+    // are not skinned, as the Assimp importer does.
+    QSet<const Resource *> dropped;
     for (auto it = m_skinMap.constBegin(); it != m_skinMap.constEnd(); ++it) {
         const Skin &source = m_document->skins.at(it.key());
-        QSSGSceneDesc::Skin *skinNode = it.value();
+        Resource *skinNode = it.value();
 
-        QVarLengthArray<QSSGSceneDesc::Node *> joints;
+        QList<Object *> joints;
         QList<QMatrix4x4> inverseBindPoses;
         joints.reserve(source.joints.size());
 
@@ -236,11 +332,11 @@ void GltfSceneConverter::convertSkins()
         const bool hasBindMatrices = ibmData.size() >= source.joints.size() * 16;
 
         for (qsizetype jointIndex = 0; jointIndex < source.joints.size(); ++jointIndex) {
-            QSSGSceneDesc::Node *jointNode = m_nodeMap.value(source.joints.at(jointIndex), nullptr);
+            Node *jointNode = m_nodeMap.value(source.joints.at(jointIndex), nullptr);
             if (!jointNode) {
                 qCWarning(lcQuick3DGltf) << "Skin" << it.key() << "joint" << jointIndex
-                                         << "references a node outside the scene";
-                continue;
+                                         << "references a node outside the scene; the skin is dropped";
+                break;
             }
             joints.push_back(jointNode);
             if (hasBindMatrices) {
@@ -251,41 +347,74 @@ void GltfSceneConverter::convertSkins()
             }
         }
 
-        QSSGSceneDesc::setProperty(*skinNode, "joints", &QQuick3DSkin::joints, joints);
-        QSSGSceneDesc::setProperty(*skinNode, "inverseBindPoses", &QQuick3DSkin::setInverseBindPoses, inverseBindPoses);
+        if (joints.size() != source.joints.size()) {
+            dropped.insert(skinNode);
+            m_component->removeResource(skinNode);
+            continue;
+        }
+        setReferences(*skinNode, "joints", joints);
+        if (!inverseBindPoses.isEmpty())
+            set(*skinNode, "inverseBindPoses", inverseBindPoses);
+    }
+    for (const auto &[model, skin] : std::as_const(m_skinnedModels)) {
+        if (!dropped.contains(skin))
+            setReference(*model, "skin", skin);
     }
 }
 
 void GltfSceneConverter::convertAnimations()
 {
-    using QSSGAnimation = QSSGSceneDesc::Animation;
+    using QSSGSceneDescV2::Keyframe;
+    using QSSGSceneDescV2::KeyframeGroup;
 
-    const auto makeKey = [](float timeMs, const QVector4D &value, QSSGAnimation::KeyPosition::ValueType valueType) {
-        const auto flag = quint16(quint16(QSSGAnimation::KeyPosition::KeyType::Time) | quint16(valueType));
-        return new QSSGAnimation::KeyPosition { value, timeMs, flag };
+    enum class ValueType { Number, Vec3, Quaternion };
+    const auto makeKey = [](float timeMs, const QVector4D &value, ValueType valueType) {
+        Keyframe key;
+        key.frame = timeMs;
+        switch (valueType) {
+        case ValueType::Number:
+            key.value = value.x();
+            break;
+        case ValueType::Vec3:
+            key.value = value.toVector3D();
+            break;
+        case ValueType::Quaternion:
+            key.value = QQuaternion(value);
+            break;
+        }
+        return key;
     };
+    struct Channel
+    {
+        Object *target = nullptr;
+        QByteArray property;
+        QMetaType valueType;
+        QList<Keyframe> keys;
+    };
+    // Timelines animating the same nodes fight over them, so only the first
+    // one is enabled, as in RuntimeLoader
+    bool firstTimeline = true;
 
     for (qsizetype animationIndex = 0; animationIndex < m_document->animations.size(); ++animationIndex) {
         const Animation &sourceAnimation = m_document->animations.at(animationIndex);
 
-        QSSGAnimation targetAnimation;
-        targetAnimation.name = sourceAnimation.name.isEmpty()
-                ? QByteArrayLiteral("animation") + QByteArray::number(animationIndex)
-                : sourceAnimation.name.toUtf8();
-        // Key times are in milliseconds
-        targetAnimation.framesPerSecond = 1000.0f;
+        const QString animationName = sourceAnimation.name.isEmpty()
+                ? u"animation"_s + QString::number(animationIndex)
+                : sourceAnimation.name;
+        float length = 0.0f;
+        QList<Channel> channels;
 
         for (const AnimationChannel &channel : sourceAnimation.channels) {
-            QSSGSceneDesc::Node *targetNode = m_nodeMap.value(channel.targetNode, nullptr);
+            Node *targetNode = m_nodeMap.value(channel.targetNode, nullptr);
             if (!targetNode)
                 continue;
 
             if (channel.path == AnimationChannel::Path::Weights) {
                 // Weights are interleaved per key across all targets
-                const QList<QSSGSceneDesc::MorphTarget *> morphTargets = m_morphTargetMap.value(channel.targetNode);
+                const QList<Resource *> morphTargets = m_morphTargetMap.value(channel.targetNode);
                 if (morphTargets.isEmpty())
                     continue;
-                const Node &sourceNode = m_document->nodes.at(channel.targetNode);
+                const QSSGGltf::Node &sourceNode = m_document->nodes.at(channel.targetNode);
                 int sourceTargetCount = 0;
                 for (const MeshPrimitive &primitive : m_document->meshes.at(sourceNode.mesh).primitives)
                     sourceTargetCount = qMax(sourceTargetCount, int(primitive.targets.size()));
@@ -305,28 +434,25 @@ void GltfSceneConverter::convertAnimations()
                         qMin(qsizetype(times.size()), values.size() / (sourceTargetCount * valuesPerKey));
 
                 for (qsizetype targetIndex = 0; targetIndex < morphTargets.size(); ++targetIndex) {
-                    auto *weightChannel = new QSSGAnimation::Channel;
-                    weightChannel->target = morphTargets.at(targetIndex);
-                    weightChannel->targetProperty = QSSGAnimation::Channel::TargetProperty::Weight;
+                    Channel weightChannel;
+                    weightChannel.target = morphTargets.at(targetIndex);
+                    weightChannel.property = QByteArrayLiteral("weight");
+                    weightChannel.valueType = QMetaType::fromType<float>();
                     for (qsizetype key = 0; key < keyCount; ++key) {
                         const qsizetype block = key * valuesPerKey + (isCubic ? 1 : 0);
                         const QVector4D weight(values.value(block * sourceTargetCount + targetIndex), 0.0f, 0.0f, 0.0f);
-                        weightChannel->keys.push_back(makeKey(times.at(key) * 1000.0f, weight,
-                                                              QSSGAnimation::KeyPosition::ValueType::Number));
+                        weightChannel.keys.push_back(makeKey(times.at(key) * 1000.0f, weight, ValueType::Number));
                         if (isStep && key + 1 < keyCount) {
                             const float holdTime = times.at(key + 1) * 1000.0f - 1.0f;
                             if (holdTime > times.at(key) * 1000.0f) {
-                                weightChannel->keys.push_back(makeKey(holdTime, weight,
-                                                                      QSSGAnimation::KeyPosition::ValueType::Number));
+                                weightChannel.keys.push_back(makeKey(holdTime, weight, ValueType::Number));
                             }
                         }
                     }
-                    if (weightChannel->keys.isEmpty()) {
-                        delete weightChannel;
+                    if (weightChannel.keys.isEmpty())
                         continue;
-                    }
-                    targetAnimation.length = qMax(targetAnimation.length, weightChannel->keys.last()->time);
-                    targetAnimation.channels.push_back(weightChannel);
+                    length = qMax(length, float(weightChannel.keys.last().frame));
+                    channels.push_back(weightChannel);
                 }
                 continue;
             }
@@ -339,8 +465,7 @@ void GltfSceneConverter::convertAnimations()
 
             const bool isRotation = channel.path == AnimationChannel::Path::Rotation;
             const int components = isRotation ? 4 : 3;
-            const auto valueType = isRotation ? QSSGAnimation::KeyPosition::ValueType::Quaternion
-                                              : QSSGAnimation::KeyPosition::ValueType::Vec3;
+            const auto valueType = isRotation ? ValueType::Quaternion : ValueType::Vec3;
 
             // CUBICSPLINE stores in-tangent, value, out-tangent per key
             const int valuesPerKey = sampler.interpolation == AnimationSampler::Interpolation::CubicSpline ? 3 : 1;
@@ -363,28 +488,28 @@ void GltfSceneConverter::convertAnimations()
                 return value;
             };
 
-            auto *targetChannel = new QSSGAnimation::Channel;
-            targetChannel->target = targetNode;
-            targetChannel->targetProperty = channel.path == AnimationChannel::Path::Translation
-                    ? QSSGAnimation::Channel::TargetProperty::Position
-                    : (isRotation ? QSSGAnimation::Channel::TargetProperty::Rotation
-                                  : QSSGAnimation::Channel::TargetProperty::Scale);
+            Channel targetChannel;
+            targetChannel.target = targetNode;
+            targetChannel.property = channel.path == AnimationChannel::Path::Translation
+                    ? QByteArrayLiteral("position")
+                    : (isRotation ? QByteArrayLiteral("rotation") : QByteArrayLiteral("scale"));
+            targetChannel.valueType = isRotation ? QMetaType::fromType<QQuaternion>() : QMetaType::fromType<QVector3D>();
 
             switch (sampler.interpolation) {
             case AnimationSampler::Interpolation::Linear:
                 for (qsizetype key = 0; key < keyCount; ++key)
-                    targetChannel->keys.push_back(makeKey(times.at(key) * 1000.0f,
+                    targetChannel.keys.push_back(makeKey(times.at(key) * 1000.0f,
                                                           fixQuaternionContinuity(valueAt(key, 1)), valueType));
                 break;
             case AnimationSampler::Interpolation::Step:
                 // Hold each value until just before the next key
                 for (qsizetype key = 0; key < keyCount; ++key) {
                     const QVector4D value = fixQuaternionContinuity(valueAt(key, 1));
-                    targetChannel->keys.push_back(makeKey(times.at(key) * 1000.0f, value, valueType));
+                    targetChannel.keys.push_back(makeKey(times.at(key) * 1000.0f, value, valueType));
                     if (key + 1 < keyCount) {
                         const float holdTime = times.at(key + 1) * 1000.0f - 1.0f;
                         if (holdTime > times.at(key) * 1000.0f)
-                            targetChannel->keys.push_back(makeKey(holdTime, value, valueType));
+                            targetChannel.keys.push_back(makeKey(holdTime, value, valueType));
                     }
                 }
                 break;
@@ -396,7 +521,6 @@ void GltfSceneConverter::convertAnimations()
                 const float endTime = times.last();
                 if (!qIsFinite(startTime) || !qIsFinite(endTime) || endTime < startTime) {
                     qCWarning(lcQuick3DGltf) << "Ignoring cubic spline animation channel with invalid key times";
-                    delete targetChannel;
                     continue;
                 }
                 const double idealSamples = std::ceil(double(endTime - startTime) * double(sampleRate));
@@ -430,23 +554,52 @@ void GltfSceneConverter::convertAnimations()
                     }
                     if (isRotation)
                         value.normalize();
-                    targetChannel->keys.push_back(makeKey(t * 1000.0f, fixQuaternionContinuity(value), valueType));
+                    targetChannel.keys.push_back(makeKey(t * 1000.0f, fixQuaternionContinuity(value), valueType));
                 }
                 break;
             }
             }
 
-            if (targetChannel->keys.isEmpty()) {
-                delete targetChannel;
+            if (targetChannel.keys.isEmpty())
                 continue;
-            }
 
-            targetAnimation.length = qMax(targetAnimation.length, targetChannel->keys.last()->time);
-            targetAnimation.channels.push_back(targetChannel);
+            length = qMax(length, float(targetChannel.keys.last().frame));
+            channels.push_back(targetChannel);
         }
 
-        if (!targetAnimation.channels.isEmpty())
-            m_scene->animations.push_back(new QSSGAnimation(targetAnimation));
+        if (channels.isEmpty())
+            continue;
+
+        // Key times are in milliseconds
+        const int duration = qCeil(length);
+        Resource *timeline = addResource(QByteArrayLiteral("Timeline"));
+        timeline->setModule(QByteArrayLiteral("QtQuick.Timeline"));
+        setName(*timeline, animationName);
+        timeline->setProperty("startFrame", 0.0);
+        timeline->setProperty("endFrame", double(duration));
+        timeline->setProperty("currentFrame", 0.0);
+        timeline->setProperty("enabled", firstTimeline);
+        timeline->setMetadata({ { u"fps"_s, 1000.0 } });
+        firstTimeline = false;
+
+        auto clip = std::make_unique<Object>(QByteArrayLiteral("TimelineAnimation"));
+        clip->setModule(QByteArrayLiteral("QtQuick.Timeline"));
+        clip->setProperty("from", 0.0);
+        clip->setProperty("to", double(duration));
+        clip->setProperty("duration", duration);
+        clip->setProperty("loops", -2); // Animation.Infinite
+        clip->setProperty("running", true);
+        timeline->addOwned(QByteArrayLiteral("animations"), std::move(clip));
+
+        for (const Channel &channel : std::as_const(channels)) {
+            auto group = std::make_unique<KeyframeGroup>();
+            group->setTargetId(QByteArray()); // Set with the ids, in assignIds()
+            group->setTargetProperty(channel.property);
+            group->setValueType(channel.valueType);
+            group->setKeys(channel.keys);
+            m_groupTargets.append({ group.get(), channel.target });
+            timeline->addOwned(QByteArrayLiteral("keyframeGroups"), std::move(group));
+        }
     }
 }
 
@@ -457,8 +610,7 @@ struct InstanceTableEntryBuilder : QQuick3DInstancing
 };
 
 // Returns null when there are no usable transform attributes
-QSSGSceneDesc::Instancing *GltfSceneConverter::convertInstancing(const QSSGGltf::Node &source,
-                                                                 QSSGSceneDesc::Node &owner)
+GltfSceneConverter::Resource *GltfSceneConverter::convertInstancing(const QSSGGltf::Node &source)
 {
     const QList<float> translations = QSSGGltfAccessorReader::readAsFloats(*m_document, source.instanceTranslation);
     const QList<float> rotations = QSSGGltfAccessorReader::readAsFloats(*m_document, source.instanceRotation);
@@ -513,49 +665,36 @@ QSSGSceneDesc::Instancing *GltfSceneConverter::convertInstancing(const QSSGGltf:
         table.append(reinterpret_cast<const char *>(&entry), sizeof(entry));
     }
 
-    auto *instancing = new QSSGSceneDesc::Instancing;
+    Resource *instancing = addResource(QByteArrayLiteral("FileInstancing"));
     if (!source.name.isEmpty())
-        instancing->name = source.name.toUtf8();
-    QSSGSceneDesc::addNode(owner, *instancing);
-    instancing->instanceData = table;
-    instancing->instanceCount = count;
+        setName(*instancing, source.name);
+    m_instanceTables.append({ instancing, table });
     return instancing;
 }
 
-void GltfSceneConverter::processNode(int nodeIndex, QSSGSceneDesc::Node &parent)
+void GltfSceneConverter::processNode(int nodeIndex, Node &parent)
 {
-    const Node &source = m_document->nodes.at(nodeIndex);
+    const QSSGGltf::Node &source = m_document->nodes.at(nodeIndex);
 
     if (int(source.camera >= 0) + int(source.mesh >= 0) + int(source.light >= 0) > 1) {
         qCWarning(lcQuick3DGltf) << "Node" << nodeIndex << "has more than one of a camera, mesh and light;"
                                  << "only its" << (source.camera >= 0 ? "camera" : "mesh") << "is imported";
     }
 
-    QSSGSceneDesc::Node *target = createSceneNode(source);
-
     // The node's transform goes on a parent, so that the model as its own
     // instance root applies the instance transforms before it
-    QSSGSceneDesc::Node *instancedModel = nullptr;
-    if (source.hasInstancing) {
-        if (target->nodeType == QSSGSceneDesc::Node::Type::Model) {
-            instancedModel = target;
-            target = new QSSGSceneDesc::Node(QSSGSceneDesc::Node::Type::Transform,
-                                             QSSGSceneDesc::Node::RuntimeType::Node);
-        } else {
-            qCWarning(lcQuick3DGltf) << "Ignoring instancing on node" << nodeIndex << "without a mesh";
-        }
-    }
+    const bool instanced = source.hasInstancing && source.camera < 0 && source.mesh >= 0;
+    if (source.hasInstancing && !instanced)
+        qCWarning(lcQuick3DGltf) << "Ignoring instancing on node" << nodeIndex << "without a mesh";
 
-    QSSGSceneDesc::addNode(parent, *target);
-    m_nodeMap.insert(nodeIndex, target);
-
-    if (instancedModel) {
-        QSSGSceneDesc::addNode(*target, *instancedModel);
-        setModelProperties(static_cast<QSSGSceneDesc::Model &>(*instancedModel), source, nodeIndex);
-        if (QSSGSceneDesc::Instancing *instancing = convertInstancing(source, *instancedModel)) {
-            QSSGSceneDesc::setProperty(*instancedModel, "instancing", &QQuick3DModel::setInstancing, instancing);
-            QSSGSceneDesc::setProperty(*instancedModel, "instanceRoot", &QQuick3DModel::setInstanceRoot,
-                                       instancedModel);
+    if (instanced) {
+        Node *target = addNode(parent, QByteArrayLiteral("Node"));
+        m_nodeMap.insert(nodeIndex, target);
+        Node *instancedModel = addNode(*target, QByteArrayLiteral("Model"));
+        setModelProperties(*instancedModel, source, nodeIndex);
+        if (Resource *instancing = convertInstancing(source)) {
+            setReference(*instancedModel, "instancing", instancing);
+            setReference(*instancedModel, "instanceRoot", instancedModel);
         }
         // The name goes on the parent, which the node's children attach to
         setNodeProperties(*target, source);
@@ -564,13 +703,15 @@ void GltfSceneConverter::processNode(int nodeIndex, QSSGSceneDesc::Node &parent)
         return;
     }
 
-    // Properties can only be recorded once the node is part of the scene
-    if (source.camera >= 0 && target->nodeType == QSSGSceneDesc::Node::Type::Camera)
-        setCameraProperties(static_cast<QSSGSceneDesc::Camera &>(*target), m_document->cameras.at(source.camera));
-    else if (target->nodeType == QSSGSceneDesc::Node::Type::Model)
-        setModelProperties(static_cast<QSSGSceneDesc::Model &>(*target), source, nodeIndex);
-    else if (source.light >= 0 && target->nodeType == QSSGSceneDesc::Node::Type::Light)
-        setLightProperties(static_cast<QSSGSceneDesc::Light &>(*target), m_document->lights.at(source.light));
+    Node *target = createSceneNode(source, parent);
+    m_nodeMap.insert(nodeIndex, target);
+
+    if (source.camera >= 0)
+        setCameraProperties(*target, m_document->cameras.at(source.camera));
+    else if (source.mesh >= 0)
+        setModelProperties(*target, source, nodeIndex);
+    else if (source.light >= 0)
+        setLightProperties(*target, m_document->lights.at(source.light));
 
     setNodeProperties(*target, source);
 
@@ -578,40 +719,33 @@ void GltfSceneConverter::processNode(int nodeIndex, QSSGSceneDesc::Node &parent)
         processNode(child, *target);
 }
 
-QSSGSceneDesc::Node *GltfSceneConverter::createSceneNode(const QSSGGltf::Node &node)
+GltfSceneConverter::Node *GltfSceneConverter::createSceneNode(const QSSGGltf::Node &node, Node &parent)
 {
     if (node.camera >= 0) {
         const Camera &camera = m_document->cameras.at(node.camera);
-        const auto runtimeType = camera.type == Camera::Type::Orthographic
-                ? QSSGSceneDesc::Node::RuntimeType::OrthographicCamera
-                : QSSGSceneDesc::Node::RuntimeType::PerspectiveCamera;
-        return new QSSGSceneDesc::Camera(runtimeType);
+        return addNode(parent, camera.type == Camera::Type::Orthographic ? QByteArrayLiteral("OrthographicCamera")
+                                                                         : QByteArrayLiteral("PerspectiveCamera"));
     }
 
     if (node.mesh >= 0)
-        return new QSSGSceneDesc::Model();
+        return addNode(parent, QByteArrayLiteral("Model"));
 
     if (node.light >= 0) {
         const Light &light = m_document->lights.at(node.light);
-        auto runtimeType = QSSGSceneDesc::Node::RuntimeType::DirectionalLight;
         if (light.type == Light::Type::Point)
-            runtimeType = QSSGSceneDesc::Node::RuntimeType::PointLight;
-        else if (light.type == Light::Type::Spot)
-            runtimeType = QSSGSceneDesc::Node::RuntimeType::SpotLight;
-        return new QSSGSceneDesc::Light(runtimeType);
+            return addNode(parent, QByteArrayLiteral("PointLight"));
+        if (light.type == Light::Type::Spot)
+            return addNode(parent, QByteArrayLiteral("SpotLight"));
+        return addNode(parent, QByteArrayLiteral("DirectionalLight"));
     }
 
-    return new QSSGSceneDesc::Node(QSSGSceneDesc::Node::Type::Transform, QSSGSceneDesc::Node::RuntimeType::Node);
+    return addNode(parent, QByteArrayLiteral("Node"));
 }
 
-void GltfSceneConverter::setNodeProperties(QSSGSceneDesc::Node &target, const QSSGGltf::Node &source)
+void GltfSceneConverter::setNodeProperties(Node &target, const QSSGGltf::Node &source)
 {
-    if (target.name.isNull()) {
-        if (!source.name.isEmpty())
-            target.name = source.name.toUtf8();
-        else
-            target.name = QSSGQmlUtilities::getQmlElementName(target);
-    }
+    if (!hasName(target))
+        setName(target, source.name.isEmpty() ? QString::fromUtf8(target.typeName()) : source.name);
 
     QVector3D translation = source.translation;
     QQuaternion rotation = source.rotation;
@@ -620,63 +754,64 @@ void GltfSceneConverter::setNodeProperties(QSSGSceneDesc::Node &target, const QS
         decomposeMatrix(source.matrix, translation, rotation, scale);
 
     if (!m_options.designStudioWorkarounds) {
-        QSSGSceneDesc::setProperty(target, "position", &QQuick3DNode::setPosition, translation);
+        set(target, "position", translation);
     } else {
-        QSSGSceneDesc::setProperty(target, "x", &QQuick3DNode::setX, translation.x());
-        QSSGSceneDesc::setProperty(target, "y", &QQuick3DNode::setY, translation.y());
-        QSSGSceneDesc::setProperty(target, "z", &QQuick3DNode::setZ, translation.z());
+        set(target, "x", translation.x());
+        set(target, "y", translation.y());
+        set(target, "z", translation.z());
     }
 
-    QSSGSceneDesc::setProperty(target, "rotation", &QQuick3DNode::setRotation, rotation);
-    QSSGSceneDesc::setProperty(target, "scale", &QQuick3DNode::setScale, scale);
+    set(target, "rotation", rotation);
+    set(target, "scale", scale);
 
     // KHR_node_visibility
     if (!source.visible)
-        QSSGSceneDesc::setProperty(target, "visible", &QQuick3DNode::setVisible, false);
+        set(target, "visible", false);
 }
 
-void GltfSceneConverter::setModelProperties(QSSGSceneDesc::Model &target, const QSSGGltf::Node &source, int nodeIndex)
+void GltfSceneConverter::setModelProperties(Node &target, const QSSGGltf::Node &source, int nodeIndex)
 {
     const Mesh &mesh = m_document->meshes.at(source.mesh);
 
-    // glTF meshes referenced from several nodes share one mesh resource
-    QSSGSceneDesc::Mesh *meshNode = m_meshMap.value(source.mesh, nullptr);
+    // glTF meshes referenced from several nodes share one mesh payload
+    QString meshPayload = m_meshMap.value(source.mesh);
     QList<int> usedPrimitives;
-    if (!meshNode) {
+    if (meshPayload.isEmpty()) {
         BuiltMesh &builtMesh = m_builtMeshes[source.mesh];
-        const QList<int> &builtUsedPrimitives = builtMesh.usedPrimitives;
-        const GltfMorphTargetInfo morphInfo = builtMesh.morphInfo;
-        usedPrimitives = builtUsedPrimitives;
+        usedPrimitives = builtMesh.usedPrimitives;
         if (!builtMesh.mesh.isValid()) {
             qCWarning(lcQuick3DGltf) << "No usable geometry in mesh" << source.mesh;
             return;
         }
-        m_scene->meshStorage.push_back(std::move(builtMesh.mesh));
-        const auto idx = m_scene->meshStorage.size() - 1;
-
-        QByteArray meshName = mesh.name.toUtf8();
-        if (meshName.isEmpty())
-            meshName = QByteArrayLiteral("mesh") + QByteArray::number(source.mesh);
-        meshNode = new QSSGSceneDesc::Mesh(meshName, idx);
-        QSSGSceneDesc::addNode(target, *meshNode);
-        m_meshMap.insert(source.mesh, meshNode);
+        QByteArray data;
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::WriteOnly);
+        if (builtMesh.mesh.save(&buffer) == 0) {
+            qCWarning(lcQuick3DGltf) << "Cannot store the data of mesh" << source.mesh;
+            return;
+        }
+        builtMesh.mesh = QSSGMesh::Mesh();
+        const QString meshName = mesh.name.isEmpty() ? u"mesh"_s + QString::number(source.mesh) : mesh.name;
+        meshPayload = m_importNames.payload(u"meshes/"_s, meshName, u".mesh"_s);
+        m_component->setPayload(meshPayload, data);
+        m_meshMap.insert(source.mesh, meshPayload);
         m_meshUsedPrimitives.insert(source.mesh, usedPrimitives);
-        m_meshMorphInfo.insert(source.mesh, morphInfo);
+        m_meshMorphInfo.insert(source.mesh, builtMesh.morphInfo);
     } else {
         usedPrimitives = m_meshUsedPrimitives.value(source.mesh);
     }
 
-    QSSGSceneDesc::setProperty(target, "source", &QQuick3DModel::setSource, QVariant::fromValue(meshNode));
+    target.setProperty("source", QSSGSceneDescV2::Component::payloadUrl(meshPayload),
+                       QSSGSceneDescV2::Property::IsUrl);
 
     if (source.skin >= 0) {
-        // Joints are filled in by convertSkins()
-        QSSGSceneDesc::Skin *skinNode = m_skinMap.value(source.skin, nullptr);
+        // Joints are filled in, and the skin referenced, by convertSkins()
+        Resource *skinNode = m_skinMap.value(source.skin, nullptr);
         if (!skinNode) {
-            skinNode = new QSSGSceneDesc::Skin;
-            QSSGSceneDesc::addNode(target, *skinNode);
+            skinNode = addResource(QByteArrayLiteral("Skin"));
             m_skinMap.insert(source.skin, skinNode);
         }
-        QSSGSceneDesc::setProperty(target, "skin", &QQuick3DModel::setSkin, skinNode);
+        m_skinnedModels.append({ &target, skinNode });
     }
 
     // Node weights override the mesh defaults
@@ -691,217 +826,183 @@ void GltfSceneConverter::setModelProperties(QSSGSceneDesc::Model &target, const 
             attributes |= QQuick3DMorphTarget::MorphTargetAttribute::Tangent;
 
         const QList<float> &weights = source.weights.isEmpty() ? mesh.weights : source.weights;
-        QVarLengthArray<QSSGSceneDesc::MorphTarget *> morphTargets;
-        QList<QSSGSceneDesc::MorphTarget *> morphTargetList;
+        QList<Object *> morphTargets;
+        QList<Resource *> morphTargetList;
         morphTargets.reserve(morphInfo.count);
         for (int targetIndex = 0; targetIndex < morphInfo.count; ++targetIndex) {
-            auto *morphNode = new QSSGSceneDesc::MorphTarget;
-            QSSGSceneDesc::addNode(target, *morphNode);
-            QSSGSceneDesc::setProperty(*morphNode, "weight", &QQuick3DMorphTarget::setWeight,
-                                       weights.value(targetIndex, 0.0f));
-            QSSGSceneDesc::setProperty(*morphNode, "attributes", &QQuick3DMorphTarget::setAttributes, attributes);
+            Resource *morphNode = addResource(QByteArrayLiteral("MorphTarget"));
+            set(*morphNode, "weight", weights.value(targetIndex, 0.0f));
+            set(*morphNode, "attributes", attributes);
             morphTargets.push_back(morphNode);
             morphTargetList.append(morphNode);
         }
-        QSSGSceneDesc::setProperty(target, "morphTargets", &QQuick3DModel::morphTargets, morphTargets);
+        setReferences(target, "morphTargets", morphTargets);
         m_morphTargetMap.insert(nodeIndex, morphTargetList);
     }
 
     // One material per subset, in subset order
-    QVarLengthArray<QSSGSceneDesc::Material *> materials;
+    QList<Object *> materials;
     materials.reserve(usedPrimitives.size());
     for (const int primitiveIndex : std::as_const(usedPrimitives)) {
-        materials.push_back(ensureMaterial(
-                mesh.primitives.at(primitiveIndex).effectiveMaterial(m_options.materialVariantIndex), target));
+        const auto &primitive = mesh.primitives.at(primitiveIndex);
+        materials.push_back(ensureMaterial(primitive.effectiveMaterial(m_options.materialVariantIndex)));
     }
 
     // Record every variant's materials for models that vary, unless one
-    // variant is baked
+    // variant is baked; the model's own materials are the defaults
     const bool modelVaries = std::any_of(usedPrimitives.cbegin(), usedPrimitives.cend(),
                                          [&mesh](int primitiveIndex) {
                                              return !mesh.primitives.at(primitiveIndex).variantMappings.isEmpty();
                                          });
-    if (modelVaries && m_options.materialVariant.isEmpty()) {
-        for (QSSGSceneDesc::Material *material : std::as_const(materials))
-            target.defaultMaterials.append(material);
-        for (int variant = 0; variant < m_document->materialVariants.size(); ++variant) {
-            QList<QSSGSceneDesc::Node *> variantList;
+    if (modelVaries && !m_materialVariants.isEmpty()) {
+        for (int variant = 0; variant < m_materialVariants.size(); ++variant) {
+            QList<Object *> variantList;
             variantList.reserve(usedPrimitives.size());
             for (const int primitiveIndex : std::as_const(usedPrimitives))
-                variantList.append(ensureMaterial(mesh.primitives.at(primitiveIndex).effectiveMaterial(variant), target));
-            target.variantMaterials.append(variantList);
+                variantList.append(ensureMaterial(mesh.primitives.at(primitiveIndex).effectiveMaterial(variant)));
+            m_variantMaterials[&target].append(variantList);
         }
     }
 
-    if (!materials.isEmpty())
-        QSSGSceneDesc::setProperty(target, "materials", &QQuick3DModel::materials, materials);
+    setReferences(target, "materials", materials);
 }
 
-QSSGSceneDesc::Material *GltfSceneConverter::ensureMaterial(int materialIndex, QSSGSceneDesc::Node &owner)
+GltfSceneConverter::Resource *GltfSceneConverter::ensureMaterial(int materialIndex)
 {
-    if (auto *material = m_materialMap.value(materialIndex, nullptr))
+    if (Resource *material = m_materialMap.value(materialIndex, nullptr))
         return material;
 
     // KHR_materials_pbrSpecularGlossiness
-    auto runtimeType = QSSGSceneDesc::Material::RuntimeType::PrincipledMaterial;
-    if (materialIndex >= 0 && m_document->materials.at(materialIndex).specularGlossiness)
-        runtimeType = QSSGSceneDesc::Material::RuntimeType::SpecularGlossyMaterial;
-
-    auto *material = new QSSGSceneDesc::Material(runtimeType);
-    QSSGSceneDesc::addNode(owner, *material);
+    const bool specularGlossy = materialIndex >= 0 && m_document->materials.at(materialIndex).specularGlossiness;
+    Resource *material = addResource(specularGlossy ? QByteArrayLiteral("SpecularGlossyMaterial")
+                                                    : QByteArrayLiteral("PrincipledMaterial"));
 
     if (materialIndex >= 0) {
         setMaterialProperties(*material, m_document->materials.at(materialIndex));
     } else {
         // The specification's default material: white, fully metallic, fully rough
-        material->name = QByteArrayLiteral("defaultMaterial");
-        QSSGSceneDesc::setProperty(*material, "metalness", &QQuick3DPrincipledMaterial::setMetalness, 1.0f);
-        QSSGSceneDesc::setProperty(*material, "roughness", &QQuick3DPrincipledMaterial::setRoughness, 1.0f);
+        setName(*material, u"defaultMaterial"_s);
+        set(*material, "metalness", 1.0f);
+        set(*material, "roughness", 1.0f);
     }
 
     m_materialMap.insert(materialIndex, material);
     return material;
 }
 
-void GltfSceneConverter::setMaterialProperties(QSSGSceneDesc::Material &target, const QSSGGltf::Material &source)
+void GltfSceneConverter::setMaterialProperties(Resource &target, const QSSGGltf::Material &source)
 {
-    using QSSGSceneDesc::setProperty;
+    if (!hasName(target))
+        setName(target, source.name.isEmpty() ? QString::fromUtf8(target.typeName()) : source.name);
 
-    if (target.name.isNull()) {
-        if (!source.name.isEmpty())
-            target.name = source.name.toUtf8();
-        else
-            target.name = QSSGQmlUtilities::getQmlElementName(target);
-    }
-
-    if (target.runtimeType == QSSGSceneDesc::Material::RuntimeType::SpecularGlossyMaterial) {
+    if (target.typeName() == "SpecularGlossyMaterial") {
         setSpecularGlossyProperties(target, source);
         return;
     }
 
     // glTF factors are linear, Qt Quick colors are sRGB
     const QColor baseColor = QSSGUtils::color::linearTosRGB(source.baseColorFactor);
-    setProperty(target, "baseColor", &QQuick3DPrincipledMaterial::setBaseColor, baseColor);
+    set(target, "baseColor", baseColor);
 
-    if (auto *baseColorTexture = ensureTexture(source.baseColorTexture, target)) {
-        setProperty(target, "baseColorMap", &QQuick3DPrincipledMaterial::setBaseColorMap, baseColorTexture);
-        setProperty(target, "opacityChannel", &QQuick3DPrincipledMaterial::setOpacityChannel,
-                    QQuick3DPrincipledMaterial::TextureChannelMapping::A);
+    if (auto *baseColorTexture = ensureTexture(source.baseColorTexture)) {
+        setReference(target, "baseColorMap", baseColorTexture);
+        set(target, "opacityChannel", QQuick3DPrincipledMaterial::TextureChannelMapping::A);
     }
 
-    setProperty(target, "metalness", &QQuick3DPrincipledMaterial::setMetalness, source.metallicFactor);
-    setProperty(target, "roughness", &QQuick3DPrincipledMaterial::setRoughness, source.roughnessFactor);
+    set(target, "metalness", source.metallicFactor);
+    set(target, "roughness", source.roughnessFactor);
 
-    if (auto *metallicRoughnessTexture = ensureTexture(source.metallicRoughnessTexture, target)) {
-        setProperty(target, "metalnessMap", &QQuick3DPrincipledMaterial::setMetalnessMap, metallicRoughnessTexture);
-        setProperty(target, "metalnessChannel", &QQuick3DPrincipledMaterial::setMetalnessChannel,
-                    QQuick3DPrincipledMaterial::TextureChannelMapping::B);
-        setProperty(target, "roughnessMap", &QQuick3DPrincipledMaterial::setRoughnessMap, metallicRoughnessTexture);
-        setProperty(target, "roughnessChannel", &QQuick3DPrincipledMaterial::setRoughnessChannel,
-                    QQuick3DPrincipledMaterial::TextureChannelMapping::G);
+    if (auto *metallicRoughnessTexture = ensureTexture(source.metallicRoughnessTexture)) {
+        setReference(target, "metalnessMap", metallicRoughnessTexture);
+        set(target, "metalnessChannel", QQuick3DPrincipledMaterial::TextureChannelMapping::B);
+        setReference(target, "roughnessMap", metallicRoughnessTexture);
+        set(target, "roughnessChannel", QQuick3DPrincipledMaterial::TextureChannelMapping::G);
     }
 
-    if (auto *normalTexture = ensureTexture(source.normalTexture, target)) {
-        setProperty(target, "normalMap", &QQuick3DPrincipledMaterial::setNormalMap, normalTexture);
-        setProperty(target, "normalStrength", &QQuick3DPrincipledMaterial::setNormalStrength,
-                    source.normalTexture.scaleOrStrength);
+    if (auto *normalTexture = ensureTexture(source.normalTexture)) {
+        setReference(target, "normalMap", normalTexture);
+        set(target, "normalStrength", source.normalTexture.scaleOrStrength);
     }
 
-    if (auto *occlusionTexture = ensureTexture(source.occlusionTexture, target)) {
-        setProperty(target, "occlusionMap", &QQuick3DPrincipledMaterial::setOcclusionMap, occlusionTexture);
-        setProperty(target, "occlusionChannel", &QQuick3DPrincipledMaterial::setOcclusionChannel,
-                    QQuick3DPrincipledMaterial::TextureChannelMapping::R);
-        setProperty(target, "occlusionAmount", &QQuick3DPrincipledMaterial::setOcclusionAmount,
-                    source.occlusionTexture.scaleOrStrength);
+    if (auto *occlusionTexture = ensureTexture(source.occlusionTexture)) {
+        setReference(target, "occlusionMap", occlusionTexture);
+        set(target, "occlusionChannel", QQuick3DPrincipledMaterial::TextureChannelMapping::R);
+        set(target, "occlusionAmount", source.occlusionTexture.scaleOrStrength);
     }
 
-    if (auto *emissiveTexture = ensureTexture(source.emissiveTexture, target))
-        setProperty(target, "emissiveMap", &QQuick3DPrincipledMaterial::setEmissiveMap, emissiveTexture);
+    if (auto *emissiveTexture = ensureTexture(source.emissiveTexture))
+        setReference(target, "emissiveMap", emissiveTexture);
     // KHR_materials_emissive_strength
     const QVector3D emissiveFactor = source.emissiveFactor * source.emissiveStrength.value_or(1.0f);
     if (!emissiveFactor.isNull())
-        setProperty(target, "emissiveFactor", &QQuick3DPrincipledMaterial::setEmissiveFactor, emissiveFactor);
+        set(target, "emissiveFactor", emissiveFactor);
 
     if (source.doubleSided) {
-        setProperty(target, "cullMode", &QQuick3DPrincipledMaterial::setCullMode,
-                    QQuick3DPrincipledMaterial::CullMode::NoCulling);
+        set(target, "cullMode", QQuick3DPrincipledMaterial::CullMode::NoCulling);
     }
 
     if (source.alphaMode == QSSGGltf::Material::AlphaMode::Mask) {
-        setProperty(target, "alphaMode", &QQuick3DPrincipledMaterial::setAlphaMode,
-                    QQuick3DPrincipledMaterial::AlphaMode::Mask);
-        setProperty(target, "alphaCutoff", &QQuick3DPrincipledMaterial::setAlphaCutoff, source.alphaCutoff);
+        set(target, "alphaMode", QQuick3DPrincipledMaterial::AlphaMode::Mask);
+        set(target, "alphaCutoff", source.alphaCutoff);
         // Masked materials need the opaque prepass depth draw mode to render correctly
-        setProperty(target, "depthDrawMode", &QQuick3DPrincipledMaterial::setDepthDrawMode,
-                    QQuick3DMaterial::OpaquePrePassDepthDraw);
+        set(target, "depthDrawMode", QQuick3DMaterial::OpaquePrePassDepthDraw);
     } else if (source.alphaMode == QSSGGltf::Material::AlphaMode::Blend) {
-        setProperty(target, "alphaMode", &QQuick3DPrincipledMaterial::setAlphaMode,
-                    QQuick3DPrincipledMaterial::AlphaMode::Blend);
+        set(target, "alphaMode", QQuick3DPrincipledMaterial::AlphaMode::Blend);
     } else {
-        setProperty(target, "alphaMode", &QQuick3DPrincipledMaterial::setAlphaMode,
-                    QQuick3DPrincipledMaterial::AlphaMode::Opaque);
+        set(target, "alphaMode", QQuick3DPrincipledMaterial::AlphaMode::Opaque);
     }
 
     // KHR_materials_unlit
     if (source.unlit) {
-        setProperty(target, "lighting", &QQuick3DPrincipledMaterial::setLighting,
-                    QQuick3DPrincipledMaterial::Lighting::NoLighting);
+        set(target, "lighting", QQuick3DPrincipledMaterial::Lighting::NoLighting);
     }
 
     // KHR_materials_clearcoat
     if (source.clearcoat) {
         const QSSGGltf::Material::Clearcoat &clearcoat = *source.clearcoat;
-        setProperty(target, "clearcoatAmount", &QQuick3DPrincipledMaterial::setClearcoatAmount,
-                    clearcoat.clearcoatFactor);
-        setProperty(target, "clearcoatRoughnessAmount", &QQuick3DPrincipledMaterial::setClearcoatRoughnessAmount,
-                    clearcoat.clearcoatRoughnessFactor);
-        if (auto *clearcoatTexture = ensureTexture(clearcoat.clearcoatTexture, target))
-            setProperty(target, "clearcoatMap", &QQuick3DPrincipledMaterial::setClearcoatMap, clearcoatTexture);
-        if (auto *clearcoatRoughnessTexture = ensureTexture(clearcoat.clearcoatRoughnessTexture, target)) {
-            setProperty(target, "clearcoatRoughnessMap", &QQuick3DPrincipledMaterial::setClearcoatRoughnessMap,
-                        clearcoatRoughnessTexture);
+        set(target, "clearcoatAmount", clearcoat.clearcoatFactor);
+        set(target, "clearcoatRoughnessAmount", clearcoat.clearcoatRoughnessFactor);
+        if (auto *clearcoatTexture = ensureTexture(clearcoat.clearcoatTexture))
+            setReference(target, "clearcoatMap", clearcoatTexture);
+        if (auto *clearcoatRoughnessTexture = ensureTexture(clearcoat.clearcoatRoughnessTexture)) {
+            setReference(target, "clearcoatRoughnessMap", clearcoatRoughnessTexture);
         }
-        if (auto *clearcoatNormalTexture = ensureTexture(clearcoat.clearcoatNormalTexture, target)) {
-            setProperty(target, "clearcoatNormalMap", &QQuick3DPrincipledMaterial::setClearcoatNormalMap,
-                        clearcoatNormalTexture);
-            setProperty(target, "clearcoatNormalStrength", &QQuick3DPrincipledMaterial::setClearcoatNormalStrength,
-                        clearcoat.clearcoatNormalTexture.scaleOrStrength);
+        if (auto *clearcoatNormalTexture = ensureTexture(clearcoat.clearcoatNormalTexture)) {
+            setReference(target, "clearcoatNormalMap", clearcoatNormalTexture);
+            set(target, "clearcoatNormalStrength", clearcoat.clearcoatNormalTexture.scaleOrStrength);
         }
     }
 
     // KHR_materials_transmission
     if (source.transmission) {
-        setProperty(target, "transmissionFactor", &QQuick3DPrincipledMaterial::setTransmissionFactor,
-                    source.transmission->transmissionFactor);
-        if (auto *transmissionTexture = ensureTexture(source.transmission->transmissionTexture, target))
-            setProperty(target, "transmissionMap",
-                        &QQuick3DPrincipledMaterial::setTransmissionMap, transmissionTexture);
+        set(target, "transmissionFactor", source.transmission->transmissionFactor);
+        if (auto *transmissionTexture = ensureTexture(source.transmission->transmissionTexture))
+            setReference(target, "transmissionMap", transmissionTexture);
     }
 
     // KHR_materials_volume (only meaningful together with transmission)
     if (source.volume) {
         const QSSGGltf::Material::Volume &volume = *source.volume;
-        setProperty(target, "thicknessFactor", &QQuick3DPrincipledMaterial::setThicknessFactor, volume.thicknessFactor);
-        if (auto *thicknessTexture = ensureTexture(volume.thicknessTexture, target))
-            setProperty(target, "thicknessMap", &QQuick3DPrincipledMaterial::setThicknessMap, thicknessTexture);
+        set(target, "thicknessFactor", volume.thicknessFactor);
+        if (auto *thicknessTexture = ensureTexture(volume.thicknessTexture))
+            setReference(target, "thicknessMap", thicknessTexture);
         if (volume.attenuationDistance > 0.0f) {
-            setProperty(target, "attenuationDistance", &QQuick3DPrincipledMaterial::setAttenuationDistance,
-                        volume.attenuationDistance);
+            set(target, "attenuationDistance", volume.attenuationDistance);
         }
-        setProperty(target, "attenuationColor", &QQuick3DPrincipledMaterial::setAttenuationColor,
-                    QSSGUtils::color::linearTosRGB(QVector4D(volume.attenuationColor, 1.0f)));
+        set(target, "attenuationColor",
+            QSSGUtils::color::linearTosRGB(QVector4D(volume.attenuationColor, 1.0f)));
     }
 
     // KHR_materials_ior
     if (source.ior)
-        setProperty(target, "indexOfRefraction", &QQuick3DPrincipledMaterial::setIndexOfRefraction, *source.ior);
+        set(target, "indexOfRefraction", *source.ior);
 
     // KHR_materials_specular; the color factor and strength alpha are not representable
     if (source.specular) {
         const QSSGGltf::Material::Specular &specular = *source.specular;
-        setProperty(target, "specularAmount", &QQuick3DPrincipledMaterial::setSpecularAmount, specular.specularFactor);
-        if (auto *specularColorTexture = ensureTexture(specular.specularColorTexture, target))
-            setProperty(target, "specularMap", &QQuick3DPrincipledMaterial::setSpecularMap, specularColorTexture);
+        set(target, "specularAmount", specular.specularFactor);
+        if (auto *specularColorTexture = ensureTexture(specular.specularColorTexture))
+            setReference(target, "specularMap", specularColorTexture);
         if (specular.specularColorFactor != QVector3D(1.0f, 1.0f, 1.0f))
             qCWarning(lcQuick3DGltf) << "KHR_materials_specular specularColorFactor is not supported";
         if (specular.specularTexture.isSet())
@@ -911,140 +1012,107 @@ void GltfSceneConverter::setMaterialProperties(QSSGSceneDesc::Material &target, 
     // KHR_materials_sheen
     if (source.sheen) {
         const QSSGGltf::Material::Sheen &sheen = *source.sheen;
-        setProperty(target,
-                    "sheenColor",
-                    &QQuick3DPrincipledMaterial::setSheenColor,
-                    QSSGUtils::color::linearTosRGB(QVector4D(sheen.sheenColorFactor, 1.0f)));
-        setProperty(target, "sheenRoughness", &QQuick3DPrincipledMaterial::setSheenRoughness, sheen.sheenRoughnessFactor);
-        if (auto *sheenColorTexture = ensureTexture(sheen.sheenColorTexture, target))
-            setProperty(target, "sheenColorMap", &QQuick3DPrincipledMaterial::setSheenColorMap, sheenColorTexture);
+        set(target, "sheenColor", QSSGUtils::color::linearTosRGB(QVector4D(sheen.sheenColorFactor, 1.0f)));
+        set(target, "sheenRoughness", sheen.sheenRoughnessFactor);
+        if (auto *sheenColorTexture = ensureTexture(sheen.sheenColorTexture))
+            setReference(target, "sheenColorMap", sheenColorTexture);
         // Alpha, the default channel
-        if (auto *sheenRoughnessTexture = ensureTexture(sheen.sheenRoughnessTexture, target)) {
-            setProperty(target, "sheenRoughnessMap", &QQuick3DPrincipledMaterial::setSheenRoughnessMap, sheenRoughnessTexture);
+        if (auto *sheenRoughnessTexture = ensureTexture(sheen.sheenRoughnessTexture)) {
+            setReference(target, "sheenRoughnessMap", sheenRoughnessTexture);
         }
     }
 
     // KHR_materials_anisotropy
     if (source.anisotropy) {
         const QSSGGltf::Material::Anisotropy &anisotropy = *source.anisotropy;
-        setProperty(target, "anisotropyStrength", &QQuick3DPrincipledMaterial::setAnisotropyStrength, anisotropy.anisotropyStrength);
+        set(target, "anisotropyStrength", anisotropy.anisotropyStrength);
         // Radians in glTF, degrees in Qt Quick 3D
-        setProperty(target,
-                    "anisotropyRotation",
-                    &QQuick3DPrincipledMaterial::setAnisotropyRotation,
-                    qRadiansToDegrees(anisotropy.anisotropyRotation));
-        if (auto *anisotropyTexture = ensureTexture(anisotropy.anisotropyTexture, target))
-            setProperty(target, "anisotropyMap", &QQuick3DPrincipledMaterial::setAnisotropyMap, anisotropyTexture);
+        set(target, "anisotropyRotation", qRadiansToDegrees(anisotropy.anisotropyRotation));
+        if (auto *anisotropyTexture = ensureTexture(anisotropy.anisotropyTexture))
+            setReference(target, "anisotropyMap", anisotropyTexture);
     }
 
     // KHR_materials_iridescence
     if (source.iridescence) {
         const QSSGGltf::Material::Iridescence &iridescence = *source.iridescence;
-        setProperty(target, "iridescenceFactor", &QQuick3DPrincipledMaterial::setIridescenceFactor, iridescence.iridescenceFactor);
-        setProperty(target,
-                    "iridescenceIndexOfRefraction",
-                    &QQuick3DPrincipledMaterial::setIridescenceIndexOfRefraction,
-                    iridescence.iridescenceIor);
-        setProperty(target,
-                    "iridescenceThicknessMinimum",
-                    &QQuick3DPrincipledMaterial::setIridescenceThicknessMinimum,
-                    iridescence.iridescenceThicknessMinimum);
-        setProperty(target,
-                    "iridescenceThicknessMaximum",
-                    &QQuick3DPrincipledMaterial::setIridescenceThicknessMaximum,
-                    iridescence.iridescenceThicknessMaximum);
+        set(target, "iridescenceFactor", iridescence.iridescenceFactor);
+        set(target, "iridescenceIndexOfRefraction", iridescence.iridescenceIor);
+        set(target, "iridescenceThicknessMinimum", iridescence.iridescenceThicknessMinimum);
+        set(target, "iridescenceThicknessMaximum", iridescence.iridescenceThicknessMaximum);
         // Red and green, the default channels
-        if (auto *iridescenceTexture = ensureTexture(iridescence.iridescenceTexture, target))
-            setProperty(target, "iridescenceMap", &QQuick3DPrincipledMaterial::setIridescenceMap, iridescenceTexture);
-        if (auto *thicknessTexture = ensureTexture(iridescence.iridescenceThicknessTexture, target)) {
-            setProperty(target, "iridescenceThicknessMap", &QQuick3DPrincipledMaterial::setIridescenceThicknessMap, thicknessTexture);
+        if (auto *iridescenceTexture = ensureTexture(iridescence.iridescenceTexture))
+            setReference(target, "iridescenceMap", iridescenceTexture);
+        if (auto *thicknessTexture = ensureTexture(iridescence.iridescenceThicknessTexture)) {
+            setReference(target, "iridescenceThicknessMap", thicknessTexture);
         }
     }
 
     // KHR_materials_dispersion, which requires KHR_materials_volume
     if (source.dispersion)
-        setProperty(target, "dispersion", &QQuick3DPrincipledMaterial::setDispersion, *source.dispersion);
+        set(target, "dispersion", *source.dispersion);
 }
 
-void GltfSceneConverter::setSpecularGlossyProperties(QSSGSceneDesc::Material &target, const QSSGGltf::Material &source)
+void GltfSceneConverter::setSpecularGlossyProperties(Resource &target, const QSSGGltf::Material &source)
 {
-    using QSSGSceneDesc::setProperty;
-
     const QSSGGltf::Material::SpecularGlossiness &specularGlossiness = *source.specularGlossiness;
 
     const QColor albedo = QSSGUtils::color::linearTosRGB(specularGlossiness.diffuseFactor);
-    setProperty(target, "albedoColor", &QQuick3DSpecularGlossyMaterial::setAlbedoColor, albedo);
+    set(target, "albedoColor", albedo);
 
-    if (auto *albedoTexture = ensureTexture(specularGlossiness.diffuseTexture, target)) {
-        setProperty(target, "albedoMap", &QQuick3DSpecularGlossyMaterial::setAlbedoMap, albedoTexture);
-        setProperty(target, "opacityChannel", &QQuick3DSpecularGlossyMaterial::setOpacityChannel,
-                    QQuick3DSpecularGlossyMaterial::TextureChannelMapping::A);
+    if (auto *albedoTexture = ensureTexture(specularGlossiness.diffuseTexture)) {
+        setReference(target, "albedoMap", albedoTexture);
+        set(target, "opacityChannel", QQuick3DSpecularGlossyMaterial::TextureChannelMapping::A);
     }
 
     const QColor specularColor = QSSGUtils::color::linearTosRGB(
             QVector4D(specularGlossiness.specularFactor, 1.0f));
-    setProperty(target, "specularColor", &QQuick3DSpecularGlossyMaterial::setSpecularColor, specularColor);
-    setProperty(target, "glossiness", &QQuick3DSpecularGlossyMaterial::setGlossiness,
-                specularGlossiness.glossinessFactor);
+    set(target, "specularColor", specularColor);
+    set(target, "glossiness", specularGlossiness.glossinessFactor);
 
-    if (auto *specularGlossinessTexture = ensureTexture(specularGlossiness.specularGlossinessTexture, target)) {
-        setProperty(target, "specularMap", &QQuick3DSpecularGlossyMaterial::setSpecularMap, specularGlossinessTexture);
-        setProperty(target, "glossinessMap",
-                    &QQuick3DSpecularGlossyMaterial::setGlossinessMap, specularGlossinessTexture);
-        setProperty(target, "glossinessChannel", &QQuick3DSpecularGlossyMaterial::setGlossinessChannel,
-                    QQuick3DSpecularGlossyMaterial::TextureChannelMapping::A);
+    if (auto *specularGlossinessTexture = ensureTexture(specularGlossiness.specularGlossinessTexture)) {
+        setReference(target, "specularMap", specularGlossinessTexture);
+        setReference(target, "glossinessMap", specularGlossinessTexture);
+        set(target, "glossinessChannel", QQuick3DSpecularGlossyMaterial::TextureChannelMapping::A);
     }
 
-    if (auto *normalTexture = ensureTexture(source.normalTexture, target)) {
-        setProperty(target, "normalMap", &QQuick3DSpecularGlossyMaterial::setNormalMap, normalTexture);
-        setProperty(target, "normalStrength", &QQuick3DSpecularGlossyMaterial::setNormalStrength,
-                    source.normalTexture.scaleOrStrength);
+    if (auto *normalTexture = ensureTexture(source.normalTexture)) {
+        setReference(target, "normalMap", normalTexture);
+        set(target, "normalStrength", source.normalTexture.scaleOrStrength);
     }
 
-    if (auto *occlusionTexture = ensureTexture(source.occlusionTexture, target)) {
-        setProperty(target, "occlusionMap", &QQuick3DSpecularGlossyMaterial::setOcclusionMap, occlusionTexture);
-        setProperty(target, "occlusionChannel", &QQuick3DSpecularGlossyMaterial::setOcclusionChannel,
-                    QQuick3DSpecularGlossyMaterial::TextureChannelMapping::R);
-        setProperty(target, "occlusionAmount", &QQuick3DSpecularGlossyMaterial::setOcclusionAmount,
-                    source.occlusionTexture.scaleOrStrength);
+    if (auto *occlusionTexture = ensureTexture(source.occlusionTexture)) {
+        setReference(target, "occlusionMap", occlusionTexture);
+        set(target, "occlusionChannel", QQuick3DSpecularGlossyMaterial::TextureChannelMapping::R);
+        set(target, "occlusionAmount", source.occlusionTexture.scaleOrStrength);
     }
 
-    if (auto *emissiveTexture = ensureTexture(source.emissiveTexture, target))
-        setProperty(target, "emissiveMap", &QQuick3DSpecularGlossyMaterial::setEmissiveMap, emissiveTexture);
+    if (auto *emissiveTexture = ensureTexture(source.emissiveTexture))
+        setReference(target, "emissiveMap", emissiveTexture);
     const QVector3D emissiveFactor = source.emissiveFactor * source.emissiveStrength.value_or(1.0f);
     if (!emissiveFactor.isNull())
-        setProperty(target, "emissiveFactor", &QQuick3DSpecularGlossyMaterial::setEmissiveFactor, emissiveFactor);
+        set(target, "emissiveFactor", emissiveFactor);
 
     if (source.doubleSided) {
-        setProperty(target, "cullMode", &QQuick3DSpecularGlossyMaterial::setCullMode,
-                    QQuick3DSpecularGlossyMaterial::CullMode::NoCulling);
+        set(target, "cullMode", QQuick3DSpecularGlossyMaterial::CullMode::NoCulling);
     }
 
     if (source.alphaMode == QSSGGltf::Material::AlphaMode::Mask) {
-        setProperty(target, "alphaMode", &QQuick3DSpecularGlossyMaterial::setAlphaMode,
-                    QQuick3DSpecularGlossyMaterial::AlphaMode::Mask);
-        setProperty(target, "alphaCutoff", &QQuick3DSpecularGlossyMaterial::setAlphaCutoff, source.alphaCutoff);
-        setProperty(target, "depthDrawMode", &QQuick3DSpecularGlossyMaterial::setDepthDrawMode,
-                    QQuick3DMaterial::OpaquePrePassDepthDraw);
+        set(target, "alphaMode", QQuick3DSpecularGlossyMaterial::AlphaMode::Mask);
+        set(target, "alphaCutoff", source.alphaCutoff);
+        set(target, "depthDrawMode", QQuick3DMaterial::OpaquePrePassDepthDraw);
     } else if (source.alphaMode == QSSGGltf::Material::AlphaMode::Blend) {
-        setProperty(target, "alphaMode", &QQuick3DSpecularGlossyMaterial::setAlphaMode,
-                    QQuick3DSpecularGlossyMaterial::AlphaMode::Blend);
+        set(target, "alphaMode", QQuick3DSpecularGlossyMaterial::AlphaMode::Blend);
     } else {
-        setProperty(target, "alphaMode", &QQuick3DSpecularGlossyMaterial::setAlphaMode,
-                    QQuick3DSpecularGlossyMaterial::AlphaMode::Opaque);
+        set(target, "alphaMode", QQuick3DSpecularGlossyMaterial::AlphaMode::Opaque);
     }
 
     if (source.unlit) {
-        setProperty(target, "lighting", &QQuick3DSpecularGlossyMaterial::setLighting,
-                    QQuick3DSpecularGlossyMaterial::Lighting::NoLighting);
+        set(target, "lighting", QQuick3DSpecularGlossyMaterial::Lighting::NoLighting);
     }
 }
 
-QSSGSceneDesc::Texture *GltfSceneConverter::ensureTexture(const QSSGGltf::TextureInfo &textureInfo,
-                                                          QSSGSceneDesc::Node &owner)
+GltfSceneConverter::Resource *GltfSceneConverter::ensureTexture(const QSSGGltf::TextureInfo &textureInfo)
 {
-    using QSSGSceneDesc::setProperty;
-
     if (!textureInfo.isSet() || textureInfo.index >= m_document->textures.size())
         return nullptr;
 
@@ -1083,20 +1151,21 @@ QSSGSceneDesc::Texture *GltfSceneConverter::ensureTexture(const QSSGGltf::Textur
     const QSSGGltf::Image &image = m_document->images.at(sourceImage);
 
     // A data: URI would put the whole payload into the name
-    QByteArray textureName;
+    QString textureName;
     if (!QSSGGltfResourceResolver::isDataUri(image.uri))
-        textureName = image.uri.toUtf8();
+        textureName = image.uri;
     if (textureName.isEmpty())
-        textureName = texture.name.isEmpty() ? image.name.toUtf8() : texture.name.toUtf8();
+        textureName = texture.name.isEmpty() ? image.name : texture.name;
 
-    auto *sceneTexture = new QSSGSceneDesc::Texture(QSSGSceneDesc::Texture::RuntimeType::Image2D, textureName);
-    QSSGSceneDesc::addNode(owner, *sceneTexture);
+    Resource *sceneTexture = addResource(QByteArrayLiteral("Texture"));
+    if (!textureName.isEmpty())
+        setName(*sceneTexture, textureName);
     m_textureMap.insert(key, sceneTexture);
 
-    setProperty(*sceneTexture, "mappingMode", &QQuick3DTexture::setMappingMode, QQuick3DTexture::MappingMode::UV);
+    set(*sceneTexture, "mappingMode", QQuick3DTexture::MappingMode::UV);
     if (texCoord > 0) {
         // Quick3D supports two texture coordinate sets
-        setProperty(*sceneTexture, "indexUV", &QQuick3DTexture::setIndexUV, qMin(texCoord, 1));
+        set(*sceneTexture, "indexUV", qMin(texCoord, 1));
     }
 
     QSSGGltf::Sampler sampler;
@@ -1114,13 +1183,10 @@ QSSGSceneDesc::Texture *GltfSceneConverter::ensureTexture(const QSSGGltf::Textur
             return QQuick3DTexture::TilingMode::Repeat;
         }
     };
-    setProperty(*sceneTexture, "tilingModeHorizontal",
-                &QQuick3DTexture::setHorizontalTiling, asQtTilingMode(sampler.wrapS));
-    setProperty(*sceneTexture, "tilingModeVertical",
-                &QQuick3DTexture::setVerticalTiling, asQtTilingMode(sampler.wrapT));
+    set(*sceneTexture, "tilingModeHorizontal", asQtTilingMode(sampler.wrapS));
+    set(*sceneTexture, "tilingModeVertical", asQtTilingMode(sampler.wrapT));
 
-    setProperty(*sceneTexture, "magFilter", &QQuick3DTexture::setMagFilter,
-                sampler.magFilter == QSSGGltf::Sampler::Nearest ? QQuick3DTexture::Filter::Nearest
+    set(*sceneTexture, "magFilter", sampler.magFilter == QSSGGltf::Sampler::Nearest ? QQuick3DTexture::Filter::Nearest
                                                       : QQuick3DTexture::Filter::Linear);
 
     auto minFilter = QQuick3DTexture::Filter::Linear;
@@ -1147,25 +1213,25 @@ QSSGSceneDesc::Texture *GltfSceneConverter::ensureTexture(const QSSGGltf::Textur
     default:
         break;
     }
-    setProperty(*sceneTexture, "minFilter", &QQuick3DTexture::setMinFilter, minFilter);
+    set(*sceneTexture, "minFilter", minFilter);
     if (mipFilter != QQuick3DTexture::Filter::None) {
-        setProperty(*sceneTexture, "generateMipmaps", &QQuick3DTexture::setGenerateMipmaps, true);
-        setProperty(*sceneTexture, "mipFilter", &QQuick3DTexture::setMipFilter, mipFilter);
+        set(*sceneTexture, "generateMipmaps", true);
+        set(*sceneTexture, "mipFilter", mipFilter);
     }
 
     // KHR_texture_transform, applied around the flipped V origin
     if (textureInfo.transform) {
         const QSSGGltf::TextureTransform &transform = *textureInfo.transform;
-        setProperty(*sceneTexture, "pivotV", &QQuick3DTexture::setPivotV, 1.0f);
-        setProperty(*sceneTexture, "positionU", &QQuick3DTexture::setPositionU, transform.offset.x());
-        setProperty(*sceneTexture, "positionV", &QQuick3DTexture::setPositionV, -transform.offset.y());
-        setProperty(*sceneTexture, "rotationUV", &QQuick3DTexture::setRotationUV,
-                    float(qRadiansToDegrees(transform.rotation)));
-        setProperty(*sceneTexture, "scaleU", &QQuick3DTexture::setScaleU, transform.scale.x());
-        setProperty(*sceneTexture, "scaleV", &QQuick3DTexture::setScaleV, transform.scale.y());
+        set(*sceneTexture, "pivotV", 1.0f);
+        set(*sceneTexture, "positionU", transform.offset.x());
+        set(*sceneTexture, "positionV", -transform.offset.y());
+        set(*sceneTexture, "rotationUV", float(qRadiansToDegrees(transform.rotation)));
+        set(*sceneTexture, "scaleU", transform.scale.x());
+        set(*sceneTexture, "scaleV", transform.scale.y());
     }
 
     // Image data: external file, or embedded in a buffer view or data: URI
+    QUrl source;
     const bool isEmbedded = image.bufferView >= 0 || QSSGGltfResourceResolver::isDataUri(image.uri);
     if (!isEmbedded) {
         QString relativePath = image.uri;
@@ -1176,95 +1242,112 @@ QSSGSceneDesc::Texture *GltfSceneConverter::ensureTexture(const QSSGGltf::Textur
             return sceneTexture;
         }
         const QString path = QDir(m_document->baseDir).absoluteFilePath(resolved);
-        setProperty(*sceneTexture, "source", &QQuick3DTexture::setSource, QSSGQmlUtilities::urlForFilePath(path));
-        return sceneTexture;
+        if (m_options.referenceImageFiles)
+            source = QSSGSceneDescV2::fileUrl(path);
+        else if (const QString payload = filePayload(path); !payload.isEmpty())
+            source = QSSGSceneDescV2::Component::payloadUrl(payload);
+    } else if (const QString payload = imagePayload(sourceImage, image); !payload.isEmpty()) {
+        source = QSSGSceneDescV2::Component::payloadUrl(payload);
     }
-
-    QSSGSceneDesc::TextureData *textureData = m_textureDataMap.value(sourceImage, nullptr);
-    if (!textureData) {
-        QByteArray imageData;
-        QString mimeType = image.mimeType;
-        if (image.bufferView >= 0) {
-            const QSSGGltf::BufferView &view = m_document->bufferViews.at(image.bufferView);
-            imageData = m_document->buffers.at(view.buffer).data.mid(view.byteOffset, view.byteLength);
-        } else {
-            QString error;
-            imageData = QSSGGltfResourceResolver::decodeDataUri(image.uri, &error);
-            if (mimeType.isEmpty()) {
-                const qsizetype header = image.uri.indexOf(QLatin1Char(','));
-                // data:<mediatype>[;base64], drop any parameters
-                mimeType = image.uri.mid(5, header - 5).section(QLatin1Char(';'), 0, 0);
-            }
-        }
-        if (imageData.isEmpty()) {
-            qCWarning(lcQuick3DGltf) << "Failed to load embedded image" << sourceImage;
-            return sceneTexture;
-        }
-
-        // The format hint doubles as the file suffix
-        QByteArray format = mimeType.section(QLatin1Char('/'), 1, 1).trimmed().toLower().toLatin1();
-        if (format == QByteArrayLiteral("jpeg"))
-            format = QByteArrayLiteral("jpg");
-        else if (format.isEmpty())
-            format = QByteArrayLiteral("png");
-        textureData = new QSSGSceneDesc::TextureData(imageData, QSize(), format,
-                                                     quint8(QSSGSceneDesc::TextureData::Flags::Compressed));
-        QSSGSceneDesc::addNode(*sceneTexture, *textureData);
-        m_textureDataMap.insert(sourceImage, textureData);
-    }
-    setProperty(*sceneTexture, "textureData", &QQuick3DTexture::setTextureData, textureData);
-
+    if (source.isValid())
+        sceneTexture->setProperty("source", source, QSSGSceneDescV2::Property::IsUrl);
     return sceneTexture;
 }
 
-void GltfSceneConverter::setLightProperties(QSSGSceneDesc::Light &target, const QSSGGltf::Light &source)
+// The image file, carried in the description
+QString GltfSceneConverter::filePayload(const QString &path)
 {
-    using QSSGSceneDesc::setProperty;
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    if (const auto it = m_filePayloads.constFind(canonical); !canonical.isEmpty() && it != m_filePayloads.cend())
+        return it.value();
+    QFile file(canonical);
+    if (canonical.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        qCWarning(lcQuick3DGltf) << "Cannot read image" << path;
+        return QString();
+    }
+    const QFileInfo info(canonical);
+    const QString name = m_importNames.payload(u"maps/"_s, info.completeBaseName(),
+                                               info.suffix().isEmpty() ? QString() : u'.' + info.suffix());
+    m_component->setPayload(name, file.readAll());
+    m_filePayloads.insert(canonical, name);
+    return name;
+}
 
+// An image embedded in a buffer view or a data: URI
+QString GltfSceneConverter::imagePayload(int imageIndex, const QSSGGltf::Image &image)
+{
+    if (const auto it = m_imagePayloads.constFind(imageIndex); it != m_imagePayloads.cend())
+        return it.value();
+    QByteArray imageData;
+    QString mimeType = image.mimeType;
+    if (image.bufferView >= 0) {
+        const QSSGGltf::BufferView &view = m_document->bufferViews.at(image.bufferView);
+        imageData = m_document->buffers.at(view.buffer).data.mid(view.byteOffset, view.byteLength);
+    } else {
+        QString error;
+        imageData = QSSGGltfResourceResolver::decodeDataUri(image.uri, &error);
+        if (mimeType.isEmpty()) {
+            const qsizetype header = image.uri.indexOf(QLatin1Char(','));
+            // data:<mediatype>[;base64], drop any parameters
+            mimeType = image.uri.mid(5, header - 5).section(QLatin1Char(';'), 0, 0);
+        }
+    }
+    if (imageData.isEmpty()) {
+        qCWarning(lcQuick3DGltf) << "Failed to load embedded image" << imageIndex;
+        return QString();
+    }
+
+    // The format hint doubles as the file suffix
+    QString format = mimeType.section(QLatin1Char('/'), 1, 1).trimmed().toLower();
+    if (format == u"jpeg")
+        format = u"jpg"_s;
+    else if (format.isEmpty() || format.size() > 4)
+        format = u"png"_s;
+    const QString name = m_importNames.payload(u"maps/"_s, u"texture"_s, u'.' + format);
+    m_component->setPayload(name, imageData);
+    m_imagePayloads.insert(imageIndex, name);
+    return name;
+}
+
+void GltfSceneConverter::setLightProperties(Node &target, const QSSGGltf::Light &source)
+{
     // Brightness is the largest component of color * intensity.
     // glTF colors are linear, Qt Quick colors are sRGB
     const QVector3D scaledColor = source.color * source.intensity;
     const float brightness = qMax(qMax(1.0f, scaledColor.x()), qMax(scaledColor.y(), scaledColor.z()));
     const QColor color = QSSGUtils::color::linearTosRGB(QVector4D(scaledColor / brightness, 1.0f));
-    setProperty(target, "color", &QQuick3DAbstractLight::setColor, color);
-    setProperty(target, "brightness", &QQuick3DAbstractLight::setBrightness, brightness);
+    set(target, "color", color);
+    set(target, "brightness", brightness);
 
     // Inverse square falloff, scaled for Quick3D units
     if (source.type == Light::Type::Point) {
-        setProperty(target, "linearFade", &QQuick3DPointLight::setLinearFade, 0.0f);
-        setProperty(target, "quadraticFade", &QQuick3DPointLight::setQuadraticFade, 10000.0f);
+        set(target, "linearFade", 0.0f);
+        set(target, "quadraticFade", 10000.0f);
     } else if (source.type == Light::Type::Spot) {
-        setProperty(target, "linearFade", &QQuick3DSpotLight::setLinearFade, 0.0f);
-        setProperty(target, "quadraticFade", &QQuick3DSpotLight::setQuadraticFade, 10000.0f);
+        set(target, "linearFade", 0.0f);
+        set(target, "quadraticFade", 10000.0f);
         // glTF cone angles are half angles from the center axis
-        setProperty(target, "coneAngle", &QQuick3DSpotLight::setConeAngle,
-                    float(qRadiansToDegrees(source.outerConeAngle) * 2.0));
-        setProperty(target, "innerConeAngle", &QQuick3DSpotLight::setInnerConeAngle,
-                    float(qRadiansToDegrees(source.innerConeAngle) * 2.0));
+        set(target, "coneAngle", float(qRadiansToDegrees(source.outerConeAngle) * 2.0));
+        set(target, "innerConeAngle", float(qRadiansToDegrees(source.innerConeAngle) * 2.0));
     }
 }
 
-void GltfSceneConverter::setCameraProperties(QSSGSceneDesc::Camera &target, const QSSGGltf::Camera &source)
+void GltfSceneConverter::setCameraProperties(Node &target, const QSSGGltf::Camera &source)
 {
-    using QSSGSceneDesc::setProperty;
-
-    if (target.runtimeType == QSSGSceneDesc::Node::RuntimeType::PerspectiveCamera) {
-        setProperty(target, "clipNear", &QQuick3DPerspectiveCamera::setClipNear, source.znear);
+    if (target.typeName() == "PerspectiveCamera") {
+        set(target, "clipNear", source.znear);
         // zfar 0 means infinite in glTF; pick a generous finite plane
         const float clipFar = source.zfar > 0.0f ? source.zfar : 10000.0f;
-        setProperty(target, "clipFar", &QQuick3DPerspectiveCamera::setClipFar, clipFar);
-        setProperty(target, "fieldOfView", &QQuick3DPerspectiveCamera::setFieldOfView,
-                    float(qRadiansToDegrees(source.yfov)));
+        set(target, "clipFar", clipFar);
+        set(target, "fieldOfView", float(qRadiansToDegrees(source.yfov)));
     } else {
-        setProperty(target, "clipNear", &QQuick3DOrthographicCamera::setClipNear, source.znear);
+        set(target, "clipNear", source.znear);
         // Required by the specification, but not enforced by the parser
         const float clipFar = source.zfar > 0.0f ? source.zfar : 10000.0f;
-        setProperty(target, "clipFar", &QQuick3DOrthographicCamera::setClipFar, clipFar);
+        set(target, "clipFar", clipFar);
         // xmag/ymag are half the orthographic view size in scene units
-        setProperty(target, "horizontalMagnification", &QQuick3DOrthographicCamera::setHorizontalMagnification,
-                    source.xmag * 2.0f);
-        setProperty(target, "verticalMagnification", &QQuick3DOrthographicCamera::setVerticalMagnification,
-                    source.ymag * 2.0f);
+        set(target, "horizontalMagnification", source.xmag * 2.0f);
+        set(target, "verticalMagnification", source.ymag * 2.0f);
     }
 }
 

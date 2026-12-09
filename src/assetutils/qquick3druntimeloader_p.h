@@ -29,7 +29,13 @@
 #endif
 #include <QtCore/qhash.h>
 
+#include <memory>
+
 QT_BEGIN_NAMESPACE
+
+namespace QSSGSceneDescV2 {
+class Component;
+}
 
 class Q_QUICK3DASSETUTILS_EXPORT QQuick3DRuntimeLoader : public QQuick3DNode
 {
@@ -53,6 +59,7 @@ class Q_QUICK3DASSETUTILS_EXPORT QQuick3DRuntimeLoader : public QQuick3DNode
 
 public:
     explicit QQuick3DRuntimeLoader(QQuick3DNode *parent = nullptr);
+    ~QQuick3DRuntimeLoader() override;
 
     enum class QueryFilter
     {
@@ -106,12 +113,13 @@ private:
     void loadSource();
     void updateModels();
 
-    QSSGRuntimeObjectNameMap m_objects;
+    QHash<QString, QPointer<QQuick3DObject>> m_objectsByName;
+    QHash<QString, QPointer<QQuick3DObject>> m_objectsByPath;
     QSSGRuntimeObjectTypeMap m_objectsByType;
 
     QPointer<QQuick3DNode> m_root;
     QPointer<QQuick3DNode> m_imported;
-    QString m_assetId; // Used to release runtime assets in the buffer manager.
+    std::unique_ptr<QSSGSceneDescV2::Component> m_scene; // Owns the mesh data the live tree uses
     QUrl m_source;
     Status m_status = Status::Empty;
     QString m_errorString;

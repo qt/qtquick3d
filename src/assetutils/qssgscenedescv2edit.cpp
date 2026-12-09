@@ -37,6 +37,16 @@ namespace QSSGSceneDescV2 {
 
 namespace {
 
+constexpr auto kReferenceImageFiles = "referenceImageFiles"_L1;
+
+// Where the files an edit names are, and whether a texture refers to its
+// image file rather than carrying it.
+struct Files
+{
+    QString sourceDir;
+    bool referenceImageFiles = false;
+};
+
 bool inherits(const Object &object, const QMetaObject &base)
 {
     const QMetaObject *mo = object.metaObject();
@@ -158,7 +168,7 @@ QVariant vectorFromJson(const QJsonArray &array, QMetaType type)
 }
 
 void setProperty(Component &component, Object &object, const QString &propertyName, const QJsonValue &json,
-                 const QString &sourceDir)
+                 const Files &files)
 {
     const QByteArray name = propertyName.toUtf8();
     const QMetaObject *mo = object.metaObject();
@@ -185,17 +195,18 @@ void setProperty(Component &component, Object &object, const QString &propertyNa
         const QJsonObject reference = json.toObject();
         if (reference.contains(u"url")) {
             const QString path = reference.value(u"url").toString();
-            const QString file = QFileInfo(path).isRelative() && !sourceDir.isEmpty() ? QDir(sourceDir).filePath(path)
-                                                                                     : path;
+            const QString file = QFileInfo(path).isRelative() && !files.sourceDir.isEmpty()
+                    ? QDir(files.sourceDir).filePath(path)
+                    : path;
             QFile data(file);
             const QFileInfo info(file);
             const QString payload = uniquePayloadName(
                     component, "maps/"_L1 + payloadFileName(info.completeBaseName(), info.suffix()));
-            if (inherits(object, QQuick3DTexture::staticMetaObject) && data.open(QIODevice::ReadOnly)
-                && component.setPayload(payload, data.readAll())) {
+            if (inherits(object, QQuick3DTexture::staticMetaObject) && !files.referenceImageFiles
+                && data.open(QIODevice::ReadOnly) && component.setPayload(payload, data.readAll())) {
                 value = Component::payloadUrl(payload);
             } else {
-                value = info.exists() ? QUrl::fromLocalFile(info.absoluteFilePath()) : QUrl(path);
+                value = info.exists() ? fileUrl(info.absoluteFilePath()) : QUrl(path);
             }
             flags = Property::IsUrl;
         } else {
@@ -234,11 +245,11 @@ bool isReservedKey(QStringView key)
     return key == u"name" || key == u"type" || key == u"comment" || key == u"command";
 }
 
-void setProperties(Component &component, Object &object, const QJsonObject &properties, const QString &sourceDir)
+void setProperties(Component &component, Object &object, const QJsonObject &properties, const Files &files)
 {
     for (auto it = properties.constBegin(); it != properties.constEnd(); ++it) {
         if (!isReservedKey(it.key()))
-            setProperty(component, object, it.key(), it.value(), sourceDir);
+            setProperty(component, object, it.key(), it.value(), files);
     }
 }
 
@@ -260,10 +271,31 @@ void replaceReferences(Component &component, const QByteArray &from, const QByte
         }
         for (const auto &[name, property] : std::as_const(updates))
             object->setProperty(name, property.value(), property.flags());
+
+        // A model's material variants name their materials by id too.
+        QVariantMap metadata = object->metadata();
+        const auto variantsIt = metadata.find(QStringLiteral("variantMaterials"));
+        if (variantsIt == metadata.end())
+            return;
+        const QString fromId = QString::fromUtf8(from);
+        QVariantMap variants = variantsIt->toMap();
+        bool changed = false;
+        for (QVariant &materials : variants) {
+            QStringList ids = materials.toStringList();
+            if (ids.contains(fromId)) {
+                std::replace(ids.begin(), ids.end(), fromId, QString::fromUtf8(to));
+                materials = ids;
+                changed = true;
+            }
+        }
+        if (changed) {
+            *variantsIt = variants;
+            object->setMetadata(metadata);
+        }
     });
 }
 
-void addResource(Component &component, const QJsonObject &addition, const QString &sourceDir)
+void addResource(Component &component, const QJsonObject &addition, const Files &files)
 {
     const QString name = addition.value(u"name").toString();
     QByteArray typeName = addition.value(u"type").toString().toUtf8();
@@ -288,7 +320,7 @@ void addResource(Component &component, const QJsonObject &addition, const QStrin
     resource->setObjectName(name.toUtf8());
     Resource *added = component.addResource(std::move(resource));
     component.indexObject(added);
-    setProperties(component, *added, addition, sourceDir);
+    setProperties(component, *added, addition, files);
     if (previous) {
         replaceReferences(component, previous->id(), added->id());
         component.removeResource(previous);
@@ -414,18 +446,52 @@ void removeUnusedPayloads(Component &component)
 
 } // namespace
 
+bool referencesImageFiles(const QJsonObject &options)
+{
+    // Inside the "options" object when there is one, as balsam passes them
+    const QJsonObject scope = options.contains(u"options") ? options.value(u"options").toObject() : options;
+    const QJsonValue value = scope.value(kReferenceImageFiles);
+    return (value.isObject() ? value.toObject().value(u"value") : value).toBool();
+}
+
+QJsonObject setReferencesImageFiles(QJsonObject options, bool on)
+{
+    QJsonObject scope = options.contains(u"options") ? options.value(u"options").toObject() : options;
+    if (on)
+        scope.insert(kReferenceImageFiles, QJsonObject{ { u"value"_s, true } });
+    else
+        scope.remove(kReferenceImageFiles);
+    if (!options.contains(u"options"))
+        return scope;
+    options.insert(u"options"_s, scope);
+    return options;
+}
+
+QUrl fileUrl(const QString &path)
+{
+    // A resource path (":/...") is not a valid URL of any kind
+    if (path.startsWith(u':')) {
+        QUrl url;
+        url.setScheme(u"qrc"_s);
+        url.setPath(path.mid(1));
+        return url;
+    }
+    return QUrl::fromLocalFile(path);
+}
+
 void applyEdit(Component &component, const QJsonObject &changes, const QString &sourceDir)
 {
     const QJsonArray editList = changes.value(u"editList").toArray();
     if (editList.isEmpty())
         return;
     component.rebuildIndex();
+    const Files files{ sourceDir, referencesImageFiles(changes) };
 
     // The additions go first, since the edits may refer to them.
     for (const QJsonValue &edit : editList) {
         const QJsonObject entry = edit.toObject();
         if (entry.value(u"command").toString() == u"add")
-            addResource(component, entry, sourceDir);
+            addResource(component, entry, files);
     }
 
     bool deleted = false;
@@ -439,7 +505,7 @@ void applyEdit(Component &component, const QJsonObject &changes, const QString &
             if (!object)
                 object = findResource(component, name, category);
             if (object)
-                setProperties(component, *object, entry, sourceDir);
+                setProperties(component, *object, entry, files);
         } else if (command == u"delete") {
             deleteNode(component, entry);
             deleted = true;

@@ -5,12 +5,16 @@
 #include <QtTest>
 #include <QDebug>
 #include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
-#include <QtQuick3DAssetUtils/private/qssgscenedesc_p.h>
 #include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
+#include <QBuffer>
 #include <QDir>
 #include <QByteArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QColor>
+#include <QVector3D>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QImageReader>
@@ -42,6 +46,7 @@ private slots:
     void gltfNodeVisibilityAndWebp();
     void gltfMaterialVariant_data();
     void gltfMaterialVariant();
+    void gltfEditList();
     void generatedVariantBinding();
     void materialExtensionMapping();
 };
@@ -106,13 +111,10 @@ void tst_assetimport::importFile()
 
 void tst_assetimport::importDescription_data()
 {
-    QTest::addColumn<QString>("extension");
-    for (const char *extension : { "fbx", "dae", "obj", "stl", "ply" })
-        QTest::newRow(extension) << QString::fromLatin1(extension);
+    importFile_data();
 }
 
-// The Assimp importer builds a v2 description, with the mesh data carried
-// in it
+// Every importer builds a v2 description, with the mesh data carried in it
 void tst_assetimport::importDescription()
 {
     QFETCH(QString, extension);
@@ -309,15 +311,13 @@ void tst_assetimport::importUrl()
     QFETCH(QSSGAssetImportManager::ImportState, result);
 
     QSSGAssetImportManager importManager;
-    QSSGSceneDesc::Scene scene;
+    QSSGSceneDescV2::Component component;
     QString error;
 
-    const auto importState = importManager.importFile(url, scene, &error);
+    const auto importState = importManager.importFile(url, component, {}, &error);
     if (importState != result)
         qDebug() << "Error message:" << error;
     QCOMPARE(importState, result);
-
-    scene.cleanup();
 }
 
 // The gltf and glb extensions route to the native glTF importer by default,
@@ -367,24 +367,26 @@ void tst_assetimport::nativeGltfRouting()
     }
 }
 
-static QSSGSceneDesc::Node *findNode(QSSGSceneDesc::Node *node, const QByteArray &name)
+static const QSSGSceneDescV2::Object *findObject(const QSSGSceneDescV2::Component &component,
+                                                 const QByteArray &objectName)
 {
-    if (node->name == name)
-        return node;
-    for (QSSGSceneDesc::Node *child : std::as_const(node->children)) {
-        if (auto *found = findNode(child, name))
-            return found;
-    }
-    return nullptr;
+    const QSSGSceneDescV2::Object *found = nullptr;
+    component.forEachObject([&](QSSGSceneDescV2::Object *object) {
+        if (!found && object->objectName() == objectName)
+            found = object;
+    });
+    return found;
 }
 
-static const QSSGSceneDesc::Property *findProperty(const QSSGSceneDesc::Node *node, const QByteArray &name)
+static QSSGMesh::Mesh meshOf(const QSSGSceneDescV2::Component &component, const QSSGSceneDescV2::Object &model)
 {
-    for (const QSSGSceneDesc::Property *property : node->properties) {
-        if (property->name == name)
-            return property;
-    }
-    return nullptr;
+    const QSSGSceneDescV2::Property *source = model.property("source");
+    if (!source)
+        return {};
+    QByteArray data = component.payload(QSSGSceneDescV2::Component::payloadName(source->value().toUrl()));
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::ReadOnly);
+    return QSSGMesh::Mesh::loadMesh(&buffer);
 }
 
 // KHR_node_visibility hides a node, and its children through it, and
@@ -402,36 +404,35 @@ void tst_assetimport::gltfNodeVisibilityAndWebp()
     if (!nativePresent)
         QSKIP("Native glTF importer plugin not available");
 
-    QSSGSceneDesc::Scene scene;
-    const auto cleanup = qScopeGuard([&scene] { scene.cleanup(); });
+    QSSGSceneDescV2::Component component;
     QString error;
-    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), scene, &error),
+    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), component, {}, &error),
              QSSGAssetImportManager::ImportState::Success);
 
-    QSSGSceneDesc::Node *hidden = findNode(scene.root, "hidden");
+    const QSSGSceneDescV2::Object *hidden = findObject(component, "hidden");
     QVERIFY(hidden);
-    const QSSGSceneDesc::Property *visible = findProperty(hidden, "visible");
+    const QSSGSceneDescV2::Property *visible = hidden->property("visible");
     QVERIFY(visible);
-    QCOMPARE(visible->value.toBool(), false);
+    QCOMPARE(visible->value().toBool(), false);
 
     // Visibility cascades through Node.visible, so it is only set where the
     // extension says so
     for (const QByteArray &name : { QByteArrayLiteral("shown"), QByteArrayLiteral("hiddenChild") }) {
-        QSSGSceneDesc::Node *node = findNode(scene.root, name);
+        const QSSGSceneDescV2::Object *node = findObject(component, name);
         QVERIFY2(node, name.constData());
-        QVERIFY2(!findProperty(node, "visible"), name.constData());
+        QVERIFY2(!node->property("visible"), name.constData());
     }
 
-    // Textures are resources rather than part of the node tree
-    const auto it = std::find_if(scene.resources.cbegin(), scene.resources.cend(), [](const QSSGSceneDesc::Node *node) {
-        return node->runtimeType == QSSGSceneDesc::Node::RuntimeType::Image2D;
-    });
-    QVERIFY(it != scene.resources.cend());
-    const QSSGSceneDesc::Node *texture = *it;
-    const QSSGSceneDesc::Property *source = findProperty(texture, "source");
+    // The image the texture uses is carried in the description
+    const auto it = std::find_if(component.resources().cbegin(), component.resources().cend(),
+                                 [](const QSSGSceneDescV2::Resource *resource) {
+                                     return resource->typeName() == "Texture";
+                                 });
+    QVERIFY(it != component.resources().cend());
+    const QSSGSceneDescV2::Property *source = (*it)->property("source");
     QVERIFY(source);
     const bool webpSupported = QImageReader::supportedImageFormats().contains("webp");
-    QCOMPARE(source->value.toUrl().fileName(),
+    QCOMPARE(QFileInfo(QSSGSceneDescV2::Component::payloadName(source->value().toUrl())).fileName(),
              webpSupported ? QStringLiteral("preferred.webp") : QStringLiteral("fallback.png"));
 }
 
@@ -474,24 +475,103 @@ void tst_assetimport::gltfMaterialVariant()
     if (QTest::currentDataTag() == QByteArrayLiteral("unknown"))
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("no material variant \"Green\"")));
 
-    QSSGSceneDesc::Scene scene;
-    const auto cleanup = qScopeGuard([&scene] { scene.cleanup(); });
+    QSSGSceneDescV2::Component component;
     QString error;
-    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), scene, options, &error),
+    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), component, options, &error),
              QSSGAssetImportManager::ImportState::Success);
 
     QByteArrayList imported;
-    for (const QSSGSceneDesc::Node *node : scene.resources) {
-        if (node->nodeType == QSSGSceneDesc::Node::Type::Material)
-            imported.append(node->name);
+    for (const QSSGSceneDescV2::Resource *resource : component.resources()) {
+        if (resource->typeName().endsWith("Material"))
+            imported.append(resource->objectName());
     }
     QCOMPARE(imported, materials);
 
-    QCOMPARE(scene.meshStorage.size(), 1);
+    QCOMPARE(component.payloadNames().filter(QStringLiteral(".mesh")).size(), 1);
+    const QSSGSceneDescV2::Object *model = nullptr;
+    component.forEachObject([&model](QSSGSceneDescV2::Object *object) {
+        if (object->typeName() == "Model")
+            model = object;
+    });
+    QVERIFY(model);
+    const QSSGMesh::Mesh mesh = meshOf(component, *model);
+    QVERIFY(mesh.isValid());
     bool hasTangents = false;
-    for (const auto &entry : scene.meshStorage.first().vertexBuffer().entries)
+    for (const auto &entry : mesh.vertexBuffer().entries)
         hasTangents |= entry.name == QSSGMesh::MeshInternal::getTexTanAttrName();
     QCOMPARE(hasTangents, tangents);
+}
+
+// The edit list of the importer options: edits, additions (replacing what
+// has the same name) and deletions, applied to the description.
+void tst_assetimport::gltfEditList()
+{
+    const QString file = QFINDTESTDATA(QStringLiteral("resources/cube_scene.gltf"));
+    QVERIFY(!file.isEmpty());
+
+    QSSGAssetImportManager manager;
+    bool nativePresent = false;
+    for (const auto &importer : manager.getImporterPluginInfos())
+        nativePresent |= importer.name == QStringLiteral("gltf");
+    if (!nativePresent)
+        QSKIP("Native glTF importer plugin not available");
+
+    const QByteArray edits = R"({ "editList": [
+        { "command": "edit", "type": "Model", "name": "Cube", "position": [1, 2, 3], "castsShadows": false },
+        { "command": "add", "type": "Texture", "name": "Grid", "source": { "url": "textures/uvgrid.png" } },
+        { "command": "add", "type": "Material", "name": "FrontFaceMaterial.001", "baseColor": "#00ff00",
+          "alphaMode": "Blend", "baseColorMap": { "Texture": "Grid" } },
+        { "command": "delete", "type": "Transform", "name": "Camera" }
+    ] })";
+    const QJsonObject options = QJsonDocument::fromJson(edits).object();
+    QVERIFY(!options.isEmpty());
+
+    QSSGSceneDescV2::Component component;
+    QString error;
+    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), component, options, &error),
+             QSSGAssetImportManager::ImportState::Success);
+
+    const QSSGSceneDescV2::Object *cube = findObject(component, "Cube");
+    QVERIFY(cube);
+    QCOMPARE(cube->property("position")->value(), QVariant(QVector3D(1, 2, 3)));
+    QCOMPARE(cube->property("castsShadows")->value(), QVariant(false));
+
+    // The new material took the old one's place, in the model as well.
+    int frontFaceMaterials = 0;
+    for (const QSSGSceneDescV2::Resource *resource : component.resources())
+        frontFaceMaterials += resource->objectName() == "FrontFaceMaterial.001";
+    QCOMPARE(frontFaceMaterials, 1);
+    const QSSGSceneDescV2::Object *material = findObject(component, "FrontFaceMaterial.001");
+    QVERIFY(material);
+    QCOMPARE(material->property("baseColor")->value().value<QColor>(), QColor(0, 255, 0));
+    const QSSGSceneDescV2::Property *alphaMode = material->property("alphaMode");
+    QVERIFY(alphaMode->flags().testFlag(QSSGSceneDescV2::Property::IsEnumFlag));
+    QCOMPARE(alphaMode->value().toInt(), 2); // PrincipledMaterial.Blend
+    QVERIFY(cube->property("materials")->value().value<QByteArrayList>().contains(material->id()));
+
+    // The texture refers to its image as a payload.
+    const QSSGSceneDescV2::Object *grid = findObject(component, "Grid");
+    QVERIFY(grid);
+    QCOMPARE(material->property("baseColorMap")->value().toByteArray(), grid->id());
+    const QUrl source = grid->property("source")->value().toUrl();
+    QVERIFY(QSSGSceneDescV2::Component::isPayloadUrl(source));
+    QFile image(QFINDTESTDATA(QStringLiteral("resources/textures/uvgrid.png")));
+    QVERIFY(image.open(QIODevice::ReadOnly));
+    QCOMPARE(component.payload(QSSGSceneDescV2::Component::payloadName(source)), image.readAll());
+
+    QVERIFY(!findObject(component, "Camera"));
+
+    // For a live tree, the texture refers to the image file instead.
+    QSSGSceneDescV2::Component referencing;
+    QCOMPARE(manager.importFile(QUrl::fromLocalFile(file), referencing,
+                                QSSGSceneDescV2::setReferencesImageFiles(options, true), &error),
+             QSSGAssetImportManager::ImportState::Success);
+    const QSSGSceneDescV2::Object *referencedGrid = findObject(referencing, "Grid");
+    QVERIFY(referencedGrid);
+    const QUrl referencedSource = referencedGrid->property("source")->value().toUrl();
+    QVERIFY(referencedSource.isLocalFile());
+    QCOMPARE(QFileInfo(referencedSource.toLocalFile()).canonicalFilePath(),
+             QFileInfo(image.fileName()).canonicalFilePath());
 }
 
 // The generated component binds each varying model's material list to the
@@ -581,8 +661,10 @@ void tst_assetimport::materialExtensionMapping()
     // The values are exactly representable as floats, so they are matched whole
 
     // Sheen. The color factor is linear in the asset and has to come out as an
-    // sRGB color: linear 0.25, 0.5, 1.0 is #89bbff.
-    QVERIFY2(contents.contains(QStringLiteral("sheenColor: \"#ff89bbff\"\n")), qPrintable(contents));
+    // sRGB color: linear 0.25, 0.5, 1.0 is about #89bbff, written without
+    // rounding to 8 bits.
+    QVERIFY2(contents.contains(QStringLiteral("sheenColor: Qt.rgba(0.5366598, 0.73458457, 1, 1)\n")),
+             qPrintable(contents));
     QVERIFY(contents.contains(QStringLiteral("sheenRoughness: 0.25\n")));
     QVERIFY(contents.contains(QStringLiteral("sheenColorMap:")));
     QVERIFY(contents.contains(QStringLiteral("sheenRoughnessMap:")));

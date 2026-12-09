@@ -144,6 +144,7 @@ struct SceneInfo
         bool forceMipMapGeneration = false;
         bool useFloatJointIndices = false;
         bool designStudioWorkarounds = false;
+        bool referenceImageFiles = false;
 
         float globalScaleValue = 1.0;
 
@@ -1669,6 +1670,7 @@ static aiPostProcessSteps processOptions(const QJsonObject &optionsObject, std::
 
 static SceneInfo::Options processSceneOptions(const QJsonObject &optionsObject) {
     SceneInfo::Options sceneOptions;
+    sceneOptions.referenceImageFiles = QSSGSceneDescV2::referencesImageFiles(optionsObject);
 
     // Setup import settings based given options
     // You can either pass the whole options object, or just the "options" object
@@ -1728,11 +1730,14 @@ static const aiScene *readScene(const QUrl &url, const QJsonObject &options,
     importer.reset(new Assimp::Importer());
 
     // Setup import from Options
+    // How image files are carried is no processing option; on its own it
+    // leaves the presets in place.
+    const QJsonObject processing = QSSGSceneDescV2::setReferencesImageFiles(options, false);
     aiPostProcessSteps postProcessSteps;
-    if (options.isEmpty())
+    if (processing.isEmpty())
         postProcessSteps = aiPostProcessSteps(demonPostProcessPresets);
     else
-        postProcessSteps = processOptions(options, importer);
+        postProcessSteps = processOptions(processing, importer);
 
     // Remove primitives that are not Triangles
     importer->SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
@@ -2872,18 +2877,23 @@ SceneConverter::Resource *SceneConverter::ensureTexture(const aiMaterial &materi
     m_textures.insert(key, texture);
     setTextureProperties(*texture, texInfo);
 
-    QString payload;
+    QUrl source;
     const auto [embeddedTexture, embeddedIndex] = m_scene.GetEmbeddedTextureAndIndex(texturePath.C_Str());
     if (embeddedIndex >= 0) {
-        payload = embeddedTexturePayload(embeddedIndex, *embeddedTexture);
+        if (const QString payload = embeddedTexturePayload(embeddedIndex, *embeddedTexture); !payload.isEmpty())
+            source = QSSGSceneDescV2::Component::payloadUrl(payload);
     } else {
         QString relativePath = QString::fromUtf8(key.name);
         // Windows separators, so that such assets convert elsewhere too
         relativePath.replace(u'\\', u'/');
-        payload = filePayload(m_workingDir.absoluteFilePath(relativePath));
+        const QString path = m_workingDir.absoluteFilePath(relativePath);
+        if (m_options.referenceImageFiles)
+            source = QSSGSceneDescV2::fileUrl(path);
+        else if (const QString payload = filePayload(path); !payload.isEmpty())
+            source = QSSGSceneDescV2::Component::payloadUrl(payload);
     }
-    if (!payload.isEmpty())
-        texture->setProperty("source", QSSGSceneDescV2::Component::payloadUrl(payload), Property::IsUrl);
+    if (source.isValid())
+        texture->setProperty("source", source, Property::IsUrl);
     return texture;
 }
 

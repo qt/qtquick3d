@@ -5,8 +5,9 @@
 #include "gltfimporter.h"
 #include "gltfsceneconverter.h"
 
-#include <QtQuick3DAssetUtils/private/qssgqmlutilities_p.h>
-#include <QtQuick3DAssetUtils/private/qssgsceneedit_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2qml_p.h>
 #include <QtQuick3DGltf/private/qssggltfparser_p.h>
 
 #include <QtCore/qfile.h>
@@ -63,7 +64,7 @@ QJsonObject GltfImporter::importOptions() const
     return m_options;
 }
 
-static QString importImp(const QUrl &url, const QJsonObject &options, QSSGSceneDesc::Scene &targetScene)
+QString GltfImporter::import(const QUrl &url, const QJsonObject &options, QSSGSceneDescV2::Component &component)
 {
     // Resolved the same way as in QSSGAssetImportManager
     const QString filePath = QQmlFile::isLocalFile(url) ? QQmlFile::urlToLocalFileOrQrc(url) : url.path();
@@ -78,53 +79,30 @@ static QString importImp(const QUrl &url, const QJsonObject &options, QSSGSceneD
         return parser.errorMessage();
 
     GltfSceneConverter converter;
-    const QString error = converter.convert(document, options, sourceFile, targetScene);
+    const QString error = converter.convert(document, options, component);
     if (!error.isEmpty())
         return error;
 
-    QSSGQmlUtilities::applyEdit(&targetScene, options);
-
+    QSSGSceneDescV2::applyEdit(component, options, sourceFile.path());
     return QString();
 }
 
 QString GltfImporter::import(const QUrl &url, const QJsonObject &options, QSSGSceneDesc::Scene &scene)
 {
-    return importImp(url, options, scene);
+    Q_UNUSED(url)
+    Q_UNUSED(options)
+    Q_UNUSED(scene)
+    return QStringLiteral("The glTF importer builds a v2 scene description only");
 }
 
 QString GltfImporter::import(const QString &sourceFile, const QDir &savePath, const QJsonObject &options,
                              QStringList *generatedFiles)
 {
-    QString errorString;
-
-    QSSGSceneDesc::Scene scene;
-
-    const auto sourceUrl = QUrl::fromLocalFile(sourceFile);
-    errorString = importImp(sourceUrl, options, scene);
-
-    if (!errorString.isEmpty()) {
-        // Scene has no destructor
-        scene.cleanup();
+    QSSGSceneDescV2::Component component;
+    const QString errorString = import(QUrl::fromLocalFile(sourceFile), options, component);
+    if (!errorString.isEmpty())
         return errorString;
-    }
-
-    QFileInfo sourceFileInfo(sourceFile);
-
-    QString targetFileName = savePath.absolutePath() + QDir::separator() +
-            QSSGQmlUtilities::qmlComponentName(sourceFileInfo.completeBaseName()) +
-            QStringLiteral(".qml");
-    QFile targetFile(targetFileName);
-    if (!targetFile.open(QIODevice::WriteOnly)) {
-        errorString += QStringLiteral("Could not write to file: ") + targetFileName;
-    } else {
-        QTextStream output(&targetFile);
-        QSSGQmlUtilities::writeQml(scene, output, savePath, options);
-        if (generatedFiles)
-            generatedFiles->append(targetFileName);
-    }
-    scene.cleanup();
-
-    return errorString;
+    return QSSGSceneDescV2::writeAssetQml(component, sourceFile, savePath, options, generatedFiles);
 }
 
 QT_END_NAMESPACE

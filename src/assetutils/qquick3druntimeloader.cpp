@@ -5,11 +5,10 @@
 
 #include "qquick3druntimeloader_p.h"
 
-#include <QtQuick3DAssetUtils/private/qssgscenedesc_p.h>
-#include <QtQuick3DAssetUtils/private/qssgqmlutilities_p.h>
-#include <QtQuick3DAssetUtils/private/qssgrtutilities_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2_p.h>
+#include <QtQuick3DAssetUtils/private/qssgscenedescv2edit_p.h>
 #include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
-#include <QtQuick3DRuntimeRender/private/qssgrenderbuffermanager_p.h>
+#include <QtQuick3D/private/qquick3dobject_p.h>
 #if QT_CONFIG(mimetype)
 #include <QtCore/qmimedatabase.h>
 #endif
@@ -119,6 +118,12 @@ QQuick3DRuntimeLoader::QQuick3DRuntimeLoader(QQuick3DNode *parent)
 
 }
 
+QQuick3DRuntimeLoader::~QQuick3DRuntimeLoader()
+{
+    // The live tree goes before the description that registered its meshes
+    delete m_root;
+}
+
 QUrl QQuick3DRuntimeLoader::source() const
 {
     return m_source;
@@ -224,17 +229,47 @@ static void applyToModels(QQuick3DObject *obj, Func &&lambda)
     }
 }
 
+namespace {
+
+// Indexes the live objects as query() and queryAll() find them: by name
+// (an unnamed object is named after its type, as it always was) and by the
+// path of names from the top, where resources sit at the top. Where
+// names or paths repeat, the first object keeps them; the nodes are indexed
+// before the resources, so a node wins over a material of the same name.
+void indexLiveObject(QSSGSceneDescV2::Object &object, QString path,
+                     QHash<QString, QPointer<QQuick3DObject>> &names,
+                     QHash<QString, QPointer<QQuick3DObject>> &paths, QSSGRuntimeObjectTypeMap &types)
+{
+    auto *live = qobject_cast<QQuick3DObject *>(object.liveObject());
+    if (!live)
+        return;
+    if (live->objectName().isEmpty())
+        live->setObjectName(QString::fromUtf8(object.typeName()));
+    const QString name = live->objectName();
+    path += u'/' + name;
+    names.tryEmplace(name, live);
+    paths.tryEmplace(path, live);
+    types.insert(QSSGRenderGraphObjectUtils::getBaseType(QQuick3DObjectPrivate::get(live)->type), live);
+    if (object.kind() != QSSGSceneDescV2::Object::Kind::Node)
+        return;
+    for (const std::unique_ptr<QSSGSceneDescV2::Node> &child : static_cast<QSSGSceneDescV2::Node &>(object).children())
+        indexLiveObject(*child, path, names, paths, types);
+}
+
+} // namespace
+
 void QQuick3DRuntimeLoader::loadSource()
 {
     delete m_root;
-    m_objects.clear();
+    m_scene.reset();
+    m_objectsByName.clear();
+    m_objectsByPath.clear();
     m_objectsByType.clear();
     const bool hadVariants = !m_materialVariants.isEmpty();
     m_materialVariants.clear();
     m_variantModels.clear();
     if (hadVariants)
         emit materialVariantsChanged();
-    QSSGBufferManager::unregisterMeshData(m_assetId);
 
     m_status = Status::Empty;
     m_errorString = QStringLiteral("No file selected");
@@ -245,9 +280,11 @@ void QQuick3DRuntimeLoader::loadSource()
     }
 
     QSSGAssetImportManager importManager;
-    QSSGSceneDesc::Scene scene;
+    auto scene = std::make_unique<QSSGSceneDescV2::Component>();
     QString error(QStringLiteral("Unknown error"));
-    auto result = importManager.importFile(m_source, scene, &error);
+    // The textures refer to the image files instead of copying them.
+    const QJsonObject options = QSSGSceneDescV2::setReferencesImageFiles({}, true);
+    auto result = importManager.importFile(m_source, *scene, options, &error);
 
     switch (result) {
     case QSSGAssetImportManager::ImportState::Success:
@@ -270,44 +307,54 @@ void QQuick3DRuntimeLoader::loadSource()
         // when a new scene is loaded.
         m_root = new QQuick3DNode(this);
         m_root->setObjectName("RuntimeLoaderRoot");
-        m_imported = QSSGRuntimeUtils::createScene(*m_root, scene, &m_objects, &m_objectsByType);
-        m_assetId = scene.id;
+        scene->setObservingLive(false);
+        m_imported = qobject_cast<QQuick3DNode *>(scene->createLiveTree(m_root));
+        if (!m_imported)
+            qWarning("Incomplete scene description (missing plugin?)");
+        // The live tree has what it needs: the meshes are registered and the
+        // embedded images and instance tables written to temporary files.
+        scene->dropPayloadData();
+        for (QSSGSceneDescV2::Node *root : scene->roots())
+            indexLiveObject(*root, QString(), m_objectsByName, m_objectsByPath, m_objectsByType);
+        for (QSSGSceneDescV2::Resource *resource : scene->resources())
+            indexLiveObject(*resource, QString(), m_objectsByName, m_objectsByPath, m_objectsByType);
         m_boundsDirty = true;
         m_instancingChanged = m_instancing != nullptr;
 
-        // Material variant tables have to be collected before cleanup()
-        m_materialVariants = scene.materialVariants;
-        m_variantModels.clear();
-        if (!m_materialVariants.isEmpty()) {
-            const auto materialObjects = [](const QList<QSSGSceneDesc::Node *> &materials) {
-                QList<QQuick3DMaterial *> result;
-                result.reserve(materials.size());
-                for (const QSSGSceneDesc::Node *material : materials)
-                    result.append(qobject_cast<QQuick3DMaterial *>(material->obj));
-                return result;
-            };
-            QList<QSSGSceneDesc::Node *> pending { scene.root };
-            while (!pending.isEmpty()) {
-                QSSGSceneDesc::Node *node = pending.takeLast();
-                pending.append(node->children);
-                if (node->nodeType != QSSGSceneDesc::Node::Type::Model)
-                    continue;
-                const auto &model = static_cast<const QSSGSceneDesc::Model &>(*node);
-                if (model.variantMaterials.isEmpty())
-                    continue;
-                ModelVariantMaterials entry;
-                entry.model = qobject_cast<QQuick3DModel *>(model.obj);
-                entry.defaults = materialObjects(model.defaultMaterials);
-                for (const auto &variantList : model.variantMaterials)
-                    entry.perVariant.append(materialObjects(variantList));
-                m_variantModels.append(entry);
+        const auto materialObjects = [&scene](const QStringList &ids) {
+            QList<QQuick3DMaterial *> result;
+            result.reserve(ids.size());
+            for (const QString &id : ids) {
+                if (QSSGSceneDescV2::Object *material = scene->objectById(id.toUtf8()))
+                    result.append(qobject_cast<QQuick3DMaterial *>(material->liveObject()));
             }
+            return result;
+        };
+        if (!scene->roots().empty())
+            m_materialVariants =
+                    scene->roots().front()->metadata().value(QStringLiteral("materialVariants")).toStringList();
+        if (!m_materialVariants.isEmpty()) {
+            scene->forEachObject([&](QSSGSceneDescV2::Object *object) {
+                const QVariantMap variants = object->metadata().value(QStringLiteral("variantMaterials")).toMap();
+                if (variants.isEmpty())
+                    return;
+                ModelVariantMaterials entry;
+                entry.model = qobject_cast<QQuick3DModel *>(object->liveObject());
+                QStringList defaults;
+                if (const QSSGSceneDescV2::Property *materials = object->property("materials")) {
+                    for (const QByteArray &id : materials->value().value<QByteArrayList>())
+                        defaults.append(QString::fromUtf8(id));
+                }
+                entry.defaults = materialObjects(defaults);
+                for (const QString &variant : std::as_const(m_materialVariants))
+                    entry.perVariant.append(materialObjects(variants.value(variant).toStringList()));
+                m_variantModels.append(entry);
+            });
         }
         emit materialVariantsChanged();
 
+        m_scene = std::move(scene);
         updateModels();
-        // Cleanup scene before deleting.
-        scene.cleanup();
     } else {
         m_source.clear();
         emit sourceChanged();
@@ -485,18 +532,12 @@ void QQuick3DRuntimeLoader::setInstancing(QQuick3DInstancing *newInstancing)
 
 QQuick3DObject *QQuick3DRuntimeLoader::query(const QString &name) const
 {
-    const auto index = name.lastIndexOf(QChar(u'/'));
-
-    if (index != -1) {
-        const QString shortName = name.mid(index + 1);
-        const auto range = m_objects.equal_range({shortName, QString()});
-        for (auto it = range.first; it != range.second; ++it) {
-            if (it.key().path == name)
-                return it.value();
-        }
+    // Names can hold slashes too (a texture is named after its image file)
+    if (name.contains(u'/')) {
+        if (QQuick3DObject *object = m_objectsByPath.value(name))
+            return object;
     }
-
-    return m_objects.value(QSSGRuntimeObjectNameKey{name, QString()});
+    return m_objectsByName.value(name);
 }
 
 static inline QSSGRenderGraphObject::BaseType queryFilterToBaseType(QQuick3DRuntimeLoader::QueryFilter filter)

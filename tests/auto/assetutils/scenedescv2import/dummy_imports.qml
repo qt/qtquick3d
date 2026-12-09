@@ -6,6 +6,7 @@
 
 import QtQuick
 import QtQuick3D
+import QtQuick3D.AssetUtils
 import QtQuick.Timeline
 
 QtObject { }
