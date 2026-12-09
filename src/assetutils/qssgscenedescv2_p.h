@@ -396,6 +396,12 @@ public:
     bool imports2D() const { return m_imports2D; }
     void setImports2D(bool on) { m_imports2D = on; }
 
+    // For a live asset importer: the description the asset importer built.
+    const Component *importedComponent() const;
+    // Asset importer options, such as "globalScale"; unused for QML documents.
+    QVariantMap importOptions() const { return m_importOptions; }
+    void setImportOptions(const QVariantMap &options) { m_importOptions = options; }
+
     // Replaces the live object with a new instance of importSource(), with
     // the children instantiated under it. When loading fails there is no
     // live object until a reload succeeds.
@@ -412,11 +418,14 @@ private:
     // Binds the whole subtree before pushing, so references inside it resolve.
     void createAndBindSubtree(QQuick3DObject *parentItem, Component *owner);
     void pushAndObserveSubtree();
-    QObject *createImportedLive(QQuick3DObject *parentItem);
+    QObject *createImportedLive(QQuick3DObject *parentItem, Component *owner);
+    QObject *createImportedAsset(QQuick3DObject *parentItem, Component *owner);
 
     Node *m_parent = nullptr;
     ChildList m_children;
     bool m_imports2D = false;
+    QPointer<QObject> m_importedHolder; // owns importedComponent()
+    QVariantMap m_importOptions;
 
     friend class Component;
     friend class SyncAgent;
@@ -441,6 +450,15 @@ class Q_QUICK3DASSETUTILS_EXPORT QmlImporter : public Importer
 public:
     explicit QmlImporter(const QUrl &source) : Importer(source, QByteArrayLiteral("QmlImporter")) {}
 };
+
+class Q_QUICK3DASSETUTILS_EXPORT AssetImporter : public Importer
+{
+public:
+    explicit AssetImporter(const QUrl &source) : Importer(source, QByteArrayLiteral("AssetImporter")) {}
+};
+
+// Returns true for anything but a .qml file.
+Q_QUICK3DASSETUTILS_EXPORT bool isAssetSource(const QUrl &source);
 
 // A ResourceImporter is a resource instantiated from a QML document; see
 // Importer.
@@ -520,6 +538,13 @@ public:
 
     QUrl livePayloadUrl(const QString &name);
     QUrl payloadUrlForLive(const QUrl &liveUrl) const;
+    // Also writes the rest of name's folder, so relative paths in it resolve,
+    // as a new copy each time; releaseLivePayloadFolder() removes it.
+    QUrl livePayloadFolderUrl(const QString &name);
+    void releaseLivePayloadFolder(const QUrl &liveUrl);
+    // The payloads in name's folder and below it; for a payload at the top
+    // level, the other top level ones.
+    QStringList payloadFolder(const QString &name) const;
 
     // Adding, inserting, removing and taking objects, and setId(), keep the
     // index, live or not. A rebuild is needed after addCustomObject(), after

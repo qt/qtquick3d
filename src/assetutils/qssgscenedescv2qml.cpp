@@ -62,6 +62,10 @@ constexpr QLatin1StringView kImporterElement("Loader3D");
 // QtQuick Loader, since Loader3D only loads QtQuick3D objects.
 constexpr QLatin1StringView kNodeElement("Node");
 constexpr QLatin1StringView kItemLoaderElement("Loader");
+// An asset file (see isAssetSource()) is loaded the way a live tree does it,
+// through the asset importers.
+constexpr QLatin1StringView kAssetLoaderElement("RuntimeLoader");
+constexpr QLatin1StringView kAssetLoaderModule("QtQuick3D.AssetUtils");
 
 // Whether a declared property can have this name: QML wants it to start in
 // lower case, and refuses the ECMAScript keywords and reserved words, along
@@ -88,14 +92,15 @@ QQmlType qmlTypeForElement(const QByteArray &typeName)
 }
 
 // How an importer is declared: a local .qml file named like a type is used
-// as an element, and anything else goes through a Loader3D. A 2D import is
-// a Node holding the element, as in the live tree. A resource importer
-// cannot use a loader, which is a node.
+// as an element, an asset file goes through a RuntimeLoader and anything else
+// through a Loader3D. A 2D import is a Node holding the element, as in the
+// live tree. A resource importer cannot use a loader, which is a node.
 struct ImportInfo
 {
     QString element;
     QString directoryImport; // empty when no import statement is needed
     bool asLoader = false;
+    bool isAsset = false;
 };
 
 ImportInfo importInfoFor(const Object &object, const QUrl &baseUrl)
@@ -121,7 +126,14 @@ ImportInfo importInfoFor(const Object &object, const QUrl &baseUrl)
             return info;
         }
     }
-    const bool item2d = object.kind() == Object::Kind::Importer && static_cast<const Node &>(object).imports2D();
+    const bool isNode = object.kind() == Object::Kind::Importer;
+    if (isNode && isAssetSource(source)) {
+        info.element = QString(kAssetLoaderElement);
+        info.asLoader = true;
+        info.isAsset = true;
+        return info;
+    }
+    const bool item2d = isNode && static_cast<const Node &>(object).imports2D();
     info.element = QString(item2d ? kItemLoaderElement : kImporterElement);
     info.asLoader = true;
     return info;
@@ -450,7 +462,9 @@ void Writer::collectNode(const Node &node)
         const ImportInfo info = importInfoFor(node, m_options.baseUrl);
         // Loader3D and the Node around a 2D import come from QtQuick3D; the
         // QtQuick Loader is covered by the always-present QtQuick import.
-        if (node.imports2D() || (info.asLoader && !node.imports2D()))
+        if (info.isAsset)
+            m_modules.insert(QString(kAssetLoaderModule));
+        else if (node.imports2D() || (info.asLoader && !node.imports2D()))
             m_modules.insert(QString(kDefaultModule));
         if (!info.asLoader && !info.directoryImport.isEmpty())
             m_directoryImports.insert(info.directoryImport);
@@ -721,8 +735,19 @@ void Writer::writeNode(const Node &node)
         line() << "id: " << it.value() << '\n';
     if (!node.objectName().isEmpty())
         line() << "objectName: " << quoted(QString::fromUtf8(node.objectName())) << '\n';
-    if (isImporter && !is2D && importInfoFor(node, m_options.baseUrl).asLoader)
+    if (isImporter && !is2D && importInfoFor(node, m_options.baseUrl).asLoader) {
+        // An asset carried as payloads needs the files it refers to as well.
+        const QUrl source = node.importSource();
+        if (Component::isPayloadUrl(source)) {
+            for (const QString &payload : m_component.payloadFolder(Component::payloadName(source)))
+                payloadFileFor(payload);
+        }
+        if (!node.importOptions().isEmpty() && isAssetSource(source)) {
+            qCWarning(lcSceneDescV2Qml, "The import options of '%s' are not exported; RuntimeLoader has none",
+                      node.id().constData());
+        }
         line() << "source: " << urlToQml(node.importSource()) << '\n';
+    }
     writeNodeDeclarations(node);
     const Node *owner = variantsOwner(node);
     writeProperties(node, owner ? QByteArrayLiteral("materials") : QByteArray());

@@ -24,6 +24,7 @@
 #include <QtQuick3D/private/qquick3dcamera_p.h>
 #include <QtQuick3D/private/qquick3dmaterial_p.h>
 #include <QtQuick3D/private/qquick3dtexture_p.h>
+#include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
 
 #include <algorithm>
 
@@ -464,6 +465,23 @@ QJsonObject setReferencesImageFiles(QJsonObject options, bool on)
     if (!options.contains(u"options"))
         return scope;
     options.insert(u"options"_s, scope);
+    return options;
+}
+
+QJsonObject assetImportOptions(const QString &file, const QVariantMap &values)
+{
+    QSSGAssetImportManager importManager;
+    QJsonObject options = importManager.getOptionsForFile(file);
+    if (values.isEmpty())
+        return options;
+    // The values go next to their descriptions, where the importer reads them
+    QJsonObject named = options.value(u"options").toObject();
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        QJsonObject option = named.value(it.key()).toObject();
+        option.insert(u"value"_s, QJsonValue::fromVariant(it.value()));
+        named.insert(it.key(), option);
+    }
+    options.insert(u"options"_s, named);
     return options;
 }
 

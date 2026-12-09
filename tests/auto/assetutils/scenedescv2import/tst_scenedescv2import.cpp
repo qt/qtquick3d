@@ -3,8 +3,10 @@
 
 #include <QTest>
 #include <QtCore/qbuffer.h>
+#include <QtCore/qcoreapplication.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qdiriterator.h>
+#include <QtCore/qpointer.h>
 #include <QtCore/qregularexpression.h>
 #include <QtCore/qsharedpointer.h>
 #include <QtCore/qfileinfo.h>
@@ -49,6 +51,10 @@ private slots:
     void referencedImageFiles();
     void qmlExport();
     void animations();
+    void assetImportOptions();
+    void assetImporterLive();
+    void qmlExportAssetImporter();
+    void assetImporterFromPayloads();
 
 private:
     std::unique_ptr<Component> import(const QString &file, const QJsonObject &options = {});
@@ -794,6 +800,233 @@ void tst_SceneDescV2Import::animations()
     std::unique_ptr<QObject> view = makeView();
     QVERIFY(view);
     QVERIFY(component->createLiveTree(view->findChild<QQuick3DNode *>(QStringLiteral("actual"))));
+}
+
+static std::unique_ptr<Component> makeAssetImporterScene(const QString &file)
+{
+    auto scene = std::make_unique<Component>();
+    auto root = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    root->setId("root");
+    auto importer = std::make_unique<AssetImporter>(QUrl::fromLocalFile(file));
+    importer->setId("asset");
+    importer->setProperty("position", QVector3D(10, 0, 0));
+    root->addChild(std::move(importer));
+    scene->addRoot(std::move(root));
+    scene->rebuildIndex();
+    return scene;
+}
+
+void tst_SceneDescV2Import::assetImportOptions()
+{
+    const QString file = dataFile(QStringLiteral("texquad.gltf"));
+    QSSGAssetImportManager importManager;
+    const QJsonObject defaults = importManager.getOptionsForFile(file);
+    const QJsonObject defaultNamed = defaults.value(QStringLiteral("options")).toObject();
+    QVERIFY(defaultNamed.contains(QStringLiteral("globalScaleValue")));
+    QCOMPARE(QSSGSceneDescV2::assetImportOptions(file, {}), defaults);
+
+    // A value replaces the default next to the option's description; the
+    // other options keep their defaults.
+    const QVariantMap values{ { QStringLiteral("globalScaleValue"), 100.0 } };
+    const QJsonObject options = QSSGSceneDescV2::assetImportOptions(file, values);
+    const QJsonObject named = options.value(QStringLiteral("options")).toObject();
+    QCOMPARE(named.keys(), defaultNamed.keys());
+    for (auto it = defaultNamed.constBegin(); it != defaultNamed.constEnd(); ++it) {
+        QJsonObject expected = it.value().toObject();
+        if (it.key() == QLatin1StringView("globalScaleValue"))
+            expected.insert(QStringLiteral("value"), 100.0);
+        QCOMPARE(named.value(it.key()).toObject(), expected);
+    }
+    QJsonObject rest = options;
+    rest.remove(QStringLiteral("options"));
+    QJsonObject defaultRest = defaults;
+    defaultRest.remove(QStringLiteral("options"));
+    QCOMPARE(rest, defaultRest);
+}
+
+void tst_SceneDescV2Import::assetImporterLive()
+{
+    const QString file = dataFile(QStringLiteral("texquad.gltf"));
+    std::unique_ptr<Component> scene = makeAssetImporterScene(file);
+    auto *importer = static_cast<Node *>(scene->objectById("asset"));
+    QVERIFY(isAssetSource(importer->importSource()));
+    QVERIFY(!isAssetSource(QUrl::fromLocalFile(QStringLiteral("/a/Thing.qml"))));
+
+    std::unique_ptr<QObject> view = makeView();
+    QVERIFY(view);
+    QVERIFY(scene->createLiveTree(view->findChild<QQuick3DNode *>(QStringLiteral("actual"))));
+
+    auto *live = qobject_cast<QQuick3DNode *>(importer->liveObject());
+    QVERIFY(live);
+    QCOMPARE(live->position(), QVector3D(10, 0, 0));
+    const Component *imported = importer->importedComponent();
+    QVERIFY(imported);
+    QVERIFY(!imported->payloadNames().isEmpty());
+    // The texture refers to the asset's image file rather than a copy.
+    for (const QString &name : imported->payloadNames())
+        QVERIFY2(!name.startsWith(QStringLiteral("maps/")), qPrintable(name));
+    QList<QQuick3DModel *> models = live->findChildren<QQuick3DModel *>();
+    QVERIFY(!models.isEmpty());
+    QVERIFY(meshSize(models.front()->source()) > 0);
+    QCOMPARE(live->scale(), QVector3D(1, 1, 1));
+
+    // The asset's children are its own; the description does not mirror them.
+    QVERIFY(importer->children().empty());
+
+    // A live edit is an override like on any importer.
+    live->setPosition(QVector3D(0, 5, 0));
+    QCOMPARE(importer->property("position")->value().value<QVector3D>(), QVector3D(0, 5, 0));
+
+    // Reload builds a fresh instance from the file, keeping the overrides.
+    QPointer<QQuick3DNode> oldLive = live;
+    QVERIFY(importer->reloadImport());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!oldLive);
+    live = qobject_cast<QQuick3DNode *>(importer->liveObject());
+    QVERIFY(live);
+    QCOMPARE(live->position(), QVector3D(0, 5, 0));
+    QVERIFY(importer->importedComponent());
+    QVERIFY(!live->findChildren<QQuick3DModel *>().isEmpty());
+
+    // The description goes with the live objects.
+    std::unique_ptr<Node> removed = scene->roots().front()->removeChild(importer);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!removed->importedComponent());
+
+    // A round trip keeps the source, the options and the overrides only.
+    removed->setImportOptions({ { QStringLiteral("globalScale"), true },
+                                { QStringLiteral("globalScaleValue"), 100.0 } });
+    scene->roots().front()->addChild(std::move(removed));
+    std::unique_ptr<Component> read = Component::fromCbor(scene->toCbor());
+    QVERIFY(read);
+    const Object *readImporter = read->objectById("asset");
+    QVERIFY(readImporter);
+    QCOMPARE(readImporter->kind(), Object::Kind::Importer);
+    QCOMPARE(readImporter->importSource(), QUrl::fromLocalFile(file));
+    const QVariantMap readOptions = static_cast<const Node *>(readImporter)->importOptions();
+    QCOMPARE(readOptions.value(QStringLiteral("globalScaleValue")).toDouble(), 100.0);
+    QVERIFY(read->payloadNames().isEmpty());
+
+    // The options reach the importer, which scales the asset's root.
+    auto *scaledLive = qobject_cast<QQuick3DNode *>(scene->objectById("asset")->liveObject());
+    QVERIFY(scaledLive);
+    QCOMPARE(scaledLive->scale(), QVector3D(100, 100, 100));
+}
+
+void tst_SceneDescV2Import::qmlExportAssetImporter()
+{
+    const QString file = dataFile(QStringLiteral("texquad.gltf"));
+    std::unique_ptr<Component> scene = makeAssetImporterScene(file);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl baseUrl = QUrl::fromLocalFile(dir.path() + u'/');
+    QmlExportOptions options;
+    options.baseUrl = baseUrl;
+    const QString qml = toQml(*scene, options);
+    QVERIFY2(qml.contains(QLatin1StringView("import QtQuick3D.AssetUtils")), qPrintable(qml));
+    QVERIFY2(qml.contains(QLatin1StringView("RuntimeLoader {")), qPrintable(qml));
+    const QString relative = QDir(dir.path()).relativeFilePath(file);
+    QVERIFY2(qml.contains(QStringLiteral("source: \"%1\"").arg(relative)), qPrintable(qml));
+
+    QFile out(dir.filePath(QStringLiteral("Scene.qml")));
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(qml.toUtf8());
+    out.close();
+
+    // A RuntimeLoader needs to be in a View3D.
+    QQmlComponent component(&m_engine);
+    component.setData("import QtQuick3D\nView3D { Scene { } }", baseUrl.resolved(QUrl(QStringLiteral("view.qml"))));
+    std::unique_ptr<QObject> view(component.create());
+    QVERIFY2(view, qPrintable(component.errorString()));
+    QObject *loader = nullptr;
+    for (QObject *object : view->findChildren<QObject *>()) {
+        if (QByteArrayView(object->metaObject()->className()) == "QQuick3DRuntimeLoader")
+            loader = object;
+    }
+    QVERIFY(loader);
+    QCOMPARE(loader->property("status").toInt(), 1); // RuntimeLoader.Success
+    QCOMPARE(loader->property("position").value<QVector3D>(), QVector3D(10, 0, 0));
+    QVERIFY(!loader->findChildren<QQuick3DModel *>().isEmpty());
+}
+
+// An asset carried in the document: the importer's source is a payload,
+// and the files it refers to are payloads in the same folder.
+void tst_SceneDescV2Import::assetImporterFromPayloads()
+{
+    auto scene = std::make_unique<Component>();
+    for (const char *name : { "texquad.gltf", "quad.bin", "checker.png" }) {
+        QFile file(dataFile(QString::fromLatin1(name)));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(scene->setPayload(QStringLiteral("sources/texquad/") + QString::fromLatin1(name), file.readAll()));
+    }
+    QVERIFY(scene->setPayload(QStringLiteral("sources/other.bin"), QByteArray("unrelated")));
+    QCOMPARE(scene->payloadFolder(QStringLiteral("sources/texquad/texquad.gltf")).size(), 3);
+
+    auto root = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    root->setId("root");
+    const QUrl source = Component::payloadUrl(QStringLiteral("sources/texquad/texquad.gltf"));
+    auto importer = std::make_unique<AssetImporter>(source);
+    importer->setId("asset");
+    root->addChild(std::move(importer));
+    scene->addRoot(std::move(root));
+    scene->rebuildIndex();
+
+    // It survives a round trip, and builds from the payloads alone.
+    std::unique_ptr<Component> read = Component::fromCbor(scene->toCbor());
+    QVERIFY(read);
+    std::unique_ptr<QObject> view = makeView();
+    QVERIFY(view);
+    QVERIFY(read->createLiveTree(view->findChild<QQuick3DNode *>(QStringLiteral("actual"))));
+    auto *asset = static_cast<Node *>(read->objectById("asset"));
+    auto *live = qobject_cast<QQuick3DNode *>(asset->liveObject());
+    QVERIFY(live);
+    const QList<QQuick3DModel *> models = live->findChildren<QQuick3DModel *>();
+    QVERIFY(!models.isEmpty());
+    QVERIFY(meshSize(models.front()->source()) > 0);
+    QVERIFY(asset->reloadImport());
+    QVERIFY(asset->liveObject());
+
+    // The export writes the folder, and the scene loads from it.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QUrl baseUrl = QUrl::fromLocalFile(dir.path() + u'/');
+    QmlExportOptions options;
+    options.baseUrl = baseUrl;
+    const QString qml = toQml(*read, options);
+    QVERIFY2(qml.contains(QLatin1StringView("source: \"sources/texquad/texquad.gltf\"")), qPrintable(qml));
+    for (const char *name : { "texquad.gltf", "quad.bin", "checker.png" })
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("sources/texquad/") + QString::fromLatin1(name))));
+    QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("sources/other.bin"))));
+
+    // The copy an instantiation imports from goes once the import is done.
+    const QUrl copy = read->livePayloadFolderUrl(QStringLiteral("sources/texquad/texquad.gltf"));
+    QVERIFY(QFileInfo::exists(copy.toLocalFile()));
+    const QString copyDir = QFileInfo(copy.toLocalFile()).absolutePath();
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/quad.bin")));
+    read->releaseLivePayloadFolder(copy);
+    QVERIFY(!QFileInfo::exists(copyDir));
+
+    // At the top level, the asset's folder is the other top level payloads.
+    auto top = std::make_unique<Component>();
+    for (const char *name : { "texquad.gltf", "quad.bin", "checker.png" }) {
+        QFile file(dataFile(QString::fromLatin1(name)));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(top->setPayload(QString::fromLatin1(name), file.readAll()));
+    }
+    QVERIFY(top->setPayload(QStringLiteral("elsewhere/other.bin"), QByteArray("unrelated")));
+    QCOMPARE(top->payloadFolder(QStringLiteral("texquad.gltf")).size(), 3);
+    auto topRoot = std::make_unique<Node>(QByteArrayLiteral("Node"));
+    auto topImporter = std::make_unique<AssetImporter>(Component::payloadUrl(QStringLiteral("texquad.gltf")));
+    topImporter->setId("asset");
+    topRoot->addChild(std::move(topImporter));
+    top->addRoot(std::move(topRoot));
+    top->rebuildIndex();
+    std::unique_ptr<QObject> topView = makeView();
+    QVERIFY(topView);
+    QVERIFY(top->createLiveTree(topView->findChild<QQuick3DNode *>(QStringLiteral("actual"))));
+    auto *topLive = qobject_cast<QQuick3DNode *>(top->objectById("asset")->liveObject());
+    QVERIFY(topLive);
+    QVERIFY(!topLive->findChildren<QQuick3DModel *>().isEmpty());
 }
 
 QTEST_MAIN(tst_SceneDescV2Import)

@@ -3,17 +3,22 @@
 // Qt-Security score:critical reason:data-parser
 
 #include "qssgscenedescv2_p.h"
+#include "qssgscenedescv2edit_p.h"
 #include "qssgscenedescv2serialization_p.h"
 #include "qssgscenedescv2sync_p.h"
 
+#include <QtCore/qcbormap.h>
 #include <QtCore/qcborstreamreader.h>
 #include <QtCore/qcborstreamwriter.h>
+#include <QtCore/qcborvalue.h>
 #include <QtCore/qbuffer.h>
 #include <QtCore/qdatastream.h>
 #include <QtCore/qatomic.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfile.h>
 #include <QtCore/qfileinfo.h>
+#include <QtCore/qjsonobject.h>
+#include <QtCore/qjsonvalue.h>
 #include <QtCore/qloggingcategory.h>
 #include <QtCore/qmetasequence.h>
 #include <QtCore/qmutex.h>
@@ -36,12 +41,14 @@
 #include <QtQml/qqmlcomponent.h>
 #include <QtQml/qqmlcontext.h>
 #include <QtQml/qqmlengine.h>
+#include <QtQml/qqmlfile.h>
 #include <QtQml/qqmllist.h>
 #include <QtQml/qqmlparserstatus.h>
 
 #include <QtQuick/qquickitem.h>
 #include <QtQuick3D/qquick3dobject.h>
 #include <QtQuick3D/private/qquick3dobject_p.h>
+#include <QtQuick3DAssetImport/private/qssgassetimportmanager_p.h>
 #include <QtQuick3DRuntimeRender/private/qssgrenderbuffermanager_p.h>
 #include <QtQuick3DUtils/private/qssgmesh_p.h>
 
@@ -84,6 +91,7 @@ static constexpr QLatin1StringView kKind("kind");
 static constexpr QLatin1StringView kSource("source");
 static constexpr QLatin1StringView kKindImporter("importer");
 static constexpr QLatin1StringView kImports2D("item2d");
+static constexpr QLatin1StringView kImportOptions("importOptions");
 
 // Special type tags for values that are not encoded by their QMetaType name.
 static constexpr QLatin1StringView kTagRef("ref");
@@ -2092,6 +2100,7 @@ std::unique_ptr<Node> Node::clone() const
     auto copy = std::make_unique<Node>(m_typeName, m_kind);
     copyInto(*copy);
     copy->m_imports2D = m_imports2D;
+    copy->m_importOptions = m_importOptions;
     for (const std::unique_ptr<Node> &child : m_children) {
         std::unique_ptr<Node> childCopy = child->clone();
         childCopy->m_parent = copy.get();
@@ -2202,8 +2211,88 @@ void Node::detach()
     Object::detach();
 }
 
-QObject *Node::createImportedLive(QQuick3DObject *parentItem)
+bool isAssetSource(const QUrl &source)
 {
+    const QString path = source.path();
+    return !path.isEmpty() && !path.endsWith(QLatin1StringView(".qml"), Qt::CaseInsensitive);
+}
+
+namespace {
+// Owns the description an asset import was built from, as a child of the
+// live root, so that it (and the mesh data it registered) lives exactly as
+// long as the live objects built from it.
+class ImportedComponentHolder : public QObject
+{
+public:
+    std::unique_ptr<Component> component;
+};
+}
+
+const Component *Node::importedComponent() const
+{
+    const auto *holder = static_cast<const ImportedComponentHolder *>(m_importedHolder.data());
+    return holder ? holder->component.get() : nullptr;
+}
+
+QObject *Node::createImportedAsset(QQuick3DObject *parentItem, Component *owner)
+{
+    // An asset carried as payloads is imported from a copy of its folder.
+    QString file;
+    if (Component::isPayloadUrl(m_importSource)) {
+        if (owner)
+            file = owner->livePayloadFolderUrl(Component::payloadName(m_importSource)).toLocalFile();
+    } else {
+        file = QQmlFile::urlToLocalFileOrQrc(m_importSource);
+    }
+    QJsonObject options = assetImportOptions(file, m_importOptions);
+    // The textures refer to the asset's image files rather than copying
+    // them, unless the asset is itself a temporary copy.
+    if (!Component::isPayloadUrl(m_importSource))
+        options = setReferencesImageFiles(options, true);
+    QSSGAssetImportManager importManager;
+    auto imported = std::make_unique<Component>();
+    QString error;
+    if (file.isEmpty())
+        error = QStringLiteral("not a local file");
+    else if (importManager.importFile(QUrl::fromLocalFile(file), *imported, options, &error)
+             != QSSGAssetImportManager::ImportState::Success && error.isEmpty())
+        error = QStringLiteral("the import failed");
+    // The copy has served its purpose: the imported description carries the
+    // asset's images and mesh data itself. Every instantiation writes one.
+    if (Component::isPayloadUrl(m_importSource) && owner && !file.isEmpty())
+        owner->releaseLivePayloadFolder(QUrl::fromLocalFile(file));
+    if (!error.isEmpty()) {
+        qCWarning(lcSceneDescV2, "Cannot import '%s' for '%s': %s", qPrintable(m_importSource.toString()),
+                  m_id.constData(), qPrintable(error));
+        return nullptr;
+    }
+
+    // The description stays as imported, however the live objects change
+    // (when its timelines play, say).
+    imported->setObservingLive(false);
+    auto *root = qobject_cast<QQuick3DObject *>(imported->createLiveTree(parentItem));
+    if (!root) {
+        qCWarning(lcSceneDescV2, "Cannot import '%s' for '%s': the asset has no scene",
+                  qPrintable(m_importSource.toString()), m_id.constData());
+        return nullptr;
+    }
+    // The resources were created under parentItem; they belong to the asset.
+    for (Resource *resource : imported->resources()) {
+        if (QObject *live = resource->liveObject())
+            live->setParent(root);
+    }
+    auto *holder = new ImportedComponentHolder;
+    holder->component = std::move(imported);
+    holder->setParent(root);
+    m_importedHolder = holder;
+    m_imports2D = false;
+    return root;
+}
+
+QObject *Node::createImportedLive(QQuick3DObject *parentItem, Component *owner)
+{
+    if (isAssetSource(m_importSource))
+        return createImportedAsset(parentItem, owner);
     QObject *o = createImported(parentItem);
     if (!o)
         return nullptr;
@@ -2274,7 +2363,7 @@ bool Node::reloadImport()
     }
     ++m_reloadCount;
 
-    QObject *newLive = createImportedLive(parentItem);
+    QObject *newLive = createImportedLive(parentItem, owner);
     if (!newLive) {
         // createImported() logged the failure. References are null until a
         // reload works.
@@ -2302,7 +2391,7 @@ bool Node::reloadImport()
 
 void Node::createAndBindSubtree(QQuick3DObject *parentItem, Component *owner)
 {
-    QObject *o = m_kind == Kind::Importer ? createImportedLive(parentItem)
+    QObject *o = m_kind == Kind::Importer ? createImportedLive(parentItem, owner)
                                           : Factory::create(typeName(), parentItem, module());
     if (!o)
         return;
@@ -2463,6 +2552,10 @@ void Node::writeExtra(QCborStreamWriter &writer) const
             writer.append(kImports2D);
             writer.append(true);
         }
+        if (!m_importOptions.isEmpty()) {
+            writer.append(kImportOptions);
+            QCborMap::fromVariantMap(m_importOptions).toCborValue().toCbor(writer);
+        }
     }
     if (m_children.empty())
         return;
@@ -2480,6 +2573,10 @@ bool Node::readExtra(const QString &key, QCborStreamReader &reader)
     if (key == kImports2D) {
         m_imports2D = reader.isBool() && reader.toBool();
         reader.next();
+        return true;
+    }
+    if (key == kImportOptions) {
+        m_importOptions = QCborValue::fromCbor(reader).toMap().toVariantMap();
         return true;
     }
     if (key != kChildren)
@@ -2595,7 +2692,7 @@ struct Component::LivePayloads
         if (const auto it = urls.constFind(name); it != urls.cend())
             return it.value();
         const QUrl url = name.endsWith(QLatin1StringView(".mesh")) ? registerMesh(name, data)
-                                                                   : writeFile(name, data);
+                                                                   : writeFile(name, data, ++fileVersion);
         if (url.isValid()) {
             urls.insert(name, url);
             names.insert(url, name);
@@ -2699,7 +2796,9 @@ struct Component::LivePayloads
         return url;
     }
 
-    QUrl writeFile(const QString &name, const QByteArray &data)
+    // Each version is a directory of its own, so a payload written again
+    // gets a new URL (and nothing reads a stale file from a cache).
+    QUrl writeFile(const QString &name, const QByteArray &data, int version)
     {
         if (!dir) {
             dir = std::make_unique<QTemporaryDir>();
@@ -2710,7 +2809,7 @@ struct Component::LivePayloads
                 return QUrl();
             }
         }
-        const QString path = QDir(dir->path()).filePath(QString::number(++fileVersion) + u'/' + name);
+        const QString path = QDir(dir->path()).filePath(QString::number(version) + u'/' + name);
         QFile file(path);
         if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file.open(QIODevice::WriteOnly)
             || file.write(data) != data.size()) {
@@ -2719,6 +2818,34 @@ struct Component::LivePayloads
             return QUrl();
         }
         return QUrl::fromLocalFile(path);
+    }
+
+    QUrl writeFolder(const QString &name, const QHash<QString, QByteArray> &payloads)
+    {
+        const int version = ++fileVersion;
+        QUrl url;
+        for (auto it = payloads.cbegin(); it != payloads.cend(); ++it) {
+            const QUrl written = writeFile(it.key(), it.value(), version);
+            if (!written.isValid())
+                return QUrl();
+            if (it.key() == name)
+                url = written;
+        }
+        return url;
+    }
+
+    // Removes the version directory a file of writeFolder() is in.
+    void removeFolder(const QUrl &url)
+    {
+        if (!dir || !url.isLocalFile())
+            return;
+        const QString root = QDir(dir->path()).absolutePath() + u'/';
+        const QString path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+        if (!path.startsWith(root))
+            return;
+        const QString version = path.mid(root.size()).section(u'/', 0, 0);
+        if (!version.isEmpty() && !QDir(root + version).removeRecursively())
+            qCWarning(lcSceneDescV2, "Cannot remove payload folder '%s'", qPrintable(root + version));
     }
 
     QHash<QString, QUrl> urls;
@@ -3200,6 +3327,40 @@ void Component::dropPayloadData()
 {
     for (QByteArray &data : m_payloads)
         data = QByteArray();
+}
+
+QStringList Component::payloadFolder(const QString &name) const
+{
+    if (!m_payloads.contains(name))
+        return {};
+    const qsizetype slash = name.lastIndexOf(u'/');
+    const QString folder = name.left(slash + 1); // empty at the top level
+    QStringList names;
+    for (auto it = m_payloads.cbegin(); it != m_payloads.cend(); ++it) {
+        // At the top level, the other top level payloads (a .gltf's .bin);
+        // in a folder, everything below it.
+        if (folder.isEmpty() ? !it.key().contains(u'/') : it.key().startsWith(folder))
+            names.append(it.key());
+    }
+    return names;
+}
+
+void Component::releaseLivePayloadFolder(const QUrl &liveUrl)
+{
+    if (m_livePayloads)
+        m_livePayloads->removeFolder(liveUrl);
+}
+
+QUrl Component::livePayloadFolderUrl(const QString &name)
+{
+    QHash<QString, QByteArray> folder;
+    for (const QString &payload : payloadFolder(name))
+        folder.insert(payload, m_payloads.value(payload));
+    if (folder.isEmpty())
+        return QUrl();
+    if (!m_livePayloads)
+        m_livePayloads = std::make_unique<LivePayloads>();
+    return m_livePayloads->writeFolder(name, folder);
 }
 
 QUrl Component::payloadUrlForLive(const QUrl &liveUrl) const

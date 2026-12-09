@@ -20,6 +20,7 @@
 
 #include <QtCore/qjsonobject.h>
 #include <QtCore/qurl.h>
+#include <QtCore/qvariantmap.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -51,6 +52,11 @@ Q_QUICK3DASSETUTILS_EXPORT void applyEdit(Component &component, const QJsonObjec
 Q_QUICK3DASSETUTILS_EXPORT bool referencesImageFiles(const QJsonObject &options);
 // Returns options with that option set, or removed when on is false.
 Q_QUICK3DASSETUTILS_EXPORT QJsonObject setReferencesImageFiles(QJsonObject options, bool on);
+// The options to import file with: the importer's defaults for it, as
+// QSSGAssetImportManager::getOptionsForFile() gives them, with the named
+// values set over them. Other options keep their defaults.
+Q_QUICK3DASSETUTILS_EXPORT QJsonObject assetImportOptions(const QString &file,
+                                                          const QVariantMap &values);
 // The URL of a file path, a qrc: URL for a resource path (":/...").
 Q_QUICK3DASSETUTILS_EXPORT QUrl fileUrl(const QString &path);
 
