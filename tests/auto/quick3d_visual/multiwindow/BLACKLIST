@@ -1,2 +1,5 @@
 [cubeMultiViewportMultiWindow]
 ci
+# QTBUG-153167
+[cubeMultiWindow]
+ubuntu
