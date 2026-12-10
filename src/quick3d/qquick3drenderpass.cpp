@@ -489,8 +489,8 @@ void QQuick3DRenderPass::setClearColor(const QColor &newClearColor)
         the standard mode for rendering a faithful copy of the scene into a
         custom render target — for example, a secondary viewpoint for a
         reflection probe, a rear-view camera, or a picture-in-picture effect.
-        The \c overrideMaterial, \c augmentShader, and \c shaders properties
-        are not used in this mode.
+        The \c overrideMaterial and \c augmentShader properties are not used
+        in this mode.
 
     \value RenderPass.AugmentMaterial
         Each object is rendered with its own material, but the contents of
