@@ -289,7 +289,7 @@ Q_LOGGING_CATEGORY(lcSubRenderPass, "qt.quick3d.subrenderpass")
 */
 
 /*!
-    \qmlproperty bool renderTargetBlend::blendEnabled
+    \qmlproperty bool renderTargetBlend::enable
     If set to \c true, enables blending for the color attachment. If set to \c false,
     disables blending and the output color is written directly to the attachment.
     The default value is \c false.
