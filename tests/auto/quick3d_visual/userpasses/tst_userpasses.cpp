@@ -59,6 +59,7 @@ private slots:
     void testAugmentShaderArrayTextureBinding();
     void testAugmentShaderResources();
     void testSkyboxPass();
+    void testSkyboxPassTonemapping();
     void testItem2DPass();
     void testDepthTestDisabled();
     void testBlendEnabled();
@@ -1395,6 +1396,31 @@ void tst_UserPasses::testSkyboxPass()
     // pixel proves that the SkyboxPass rendered something.
     const bool hasSkyColors = imageHasNonBlackPixels(result);
     QVERIFY2(hasSkyColors, "SkyboxPass should render sky texture: output should not be all-black");
+}
+
+void tst_UserPasses::testSkyboxPassTonemapping()
+{
+    // The same sky through the built-in passes (left) and through a
+    // SkyboxPass sub-pass shown by a SimpleQuadRenderer (right). The
+    // SimpleQuadRenderer tonemaps, so the sub-pass must not: a sky
+    // tonemapped twice comes out paler than the built-in one.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("skyboxpass_tonemap.qml"), QSize(400, 200)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    const qreal scale = result.width() / 400.0;
+
+    // Above and below the horizon.
+    for (const int y : { 40, 160 }) {
+        const QColor builtin = result.pixelColor(int(100 * scale), int(y * scale));
+        const QColor subPass = result.pixelColor(int(300 * scale), int(y * scale));
+        const int difference = qMax(qAbs(builtin.red() - subPass.red()),
+                                    qMax(qAbs(builtin.green() - subPass.green()), qAbs(builtin.blue() - subPass.blue())));
+        const QString message = QStringLiteral("At y %1 the built-in sky is %2, the SkyboxPass sky %3").arg(y).arg(builtin.name(), subPass.name());
+        QVERIFY2(difference < 12, qPrintable(message));
+    }
 }
 
 void tst_UserPasses::testItem2DPass()

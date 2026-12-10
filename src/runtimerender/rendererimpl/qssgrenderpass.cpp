@@ -815,8 +815,9 @@ void ScreenMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data
             if (!skyboxPass)
                 skyboxPass = SkyboxPass();
 
-            skyboxPass->skipTonemapping = true;
             skyboxPass->renderPrep(renderer, data);
+            // After renderPrep(), which sets it for the main pass's sky.
+            skyboxPass->skipTonemapping = true;
 
             skyboxPass->ps.samples = ps.samples;
 
@@ -2786,8 +2787,9 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     if (!currentPassData.skyboxPass)
                         currentPassData.skyboxPass = SkyboxPass();
 
-                    currentPassData.skyboxPass->skipTonemapping = true;
                     currentPassData.skyboxPass->renderPrep(renderer, data);
+                    // After renderPrep(), which sets it for the main pass's sky.
+                    currentPassData.skyboxPass->skipTonemapping = true;
                     currentPassData.skyboxPass->ps.samples = ps.samples;
                     currentPassData.skyboxPass->rpDesc = renderTarget->getRenderPassDescriptor().get();
 
