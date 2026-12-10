@@ -60,6 +60,7 @@ private slots:
     void testAugmentShaderResources();
     void testSkyboxPass();
     void testSkyboxPassTonemapping();
+    void testSkyboxPassPerView();
     void testItem2DPass();
     void testDepthTestDisabled();
     void testBlendEnabled();
@@ -1421,6 +1422,34 @@ void tst_UserPasses::testSkyboxPassTonemapping()
         const QString message = QStringLiteral("At y %1 the built-in sky is %2, the SkyboxPass sky %3").arg(y).arg(builtin.name(), subPass.name());
         QVERIFY2(difference < 12, qPrintable(message));
     }
+}
+
+void tst_UserPasses::testSkyboxPassPerView()
+{
+    // Two views drawing the sky with SkyboxPass sub-passes: the left camera
+    // looks ahead, the right one straight down. Each sky follows its own
+    // view's camera, so the top of the right view is ground, unlike the top
+    // of the left one.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("skyboxpass_twoviews.qml"), QSize(400, 200)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result = grab(view.data());
+    QVERIFY(!result.isNull());
+    const qreal scale = result.width() / 400.0;
+
+    const QColor aheadTop = result.pixelColor(int(100 * scale), int(20 * scale));
+    const QColor downTop = result.pixelColor(int(300 * scale), int(20 * scale));
+    const QColor downBottom = result.pixelColor(int(300 * scale), int(180 * scale));
+    const auto difference = [](const QColor &a, const QColor &b) {
+        return qMax(qAbs(a.red() - b.red()), qMax(qAbs(a.green() - b.green()), qAbs(a.blue() - b.blue())));
+    };
+    QVERIFY2(difference(downTop, downBottom) < 12,
+             qPrintable(QStringLiteral("The view looking down should be all ground: %1 at the top, %2 at the bottom")
+                                .arg(downTop.name(), downBottom.name())));
+    QVERIFY2(difference(aheadTop, downTop) > 40,
+             qPrintable(QStringLiteral("The view looking ahead should show sky at the top: %1, the other view %2")
+                                .arg(aheadTop.name(), downTop.name())));
 }
 
 void tst_UserPasses::testItem2DPass()
