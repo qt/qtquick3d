@@ -38,7 +38,7 @@ QT_BEGIN_NAMESPACE
     render target, overwriting whatever was drawn by the scene.
 
     The most common use case is building a fully custom rendering pipeline:
-    set \l {View3D::renderFormat}{View3D.renderFormat} to disable Qt Quick 3D's
+    set \l {View3D::renderOverrides}{View3D.renderOverrides} to disable Qt Quick 3D's
     built-in passes with \c {View3D.DisableInternalPasses}, render the scene
     content into one or more \l RenderPass targets, and then use
     SimpleQuadRenderer to composite the result back onto the screen.
@@ -53,7 +53,7 @@ QT_BEGIN_NAMESPACE
 
     View3D {
         // Disable the built-in render passes so we can provide our own output
-        renderFormat: View3D.DisableInternalPasses
+        renderOverrides: View3D.DisableInternalPasses
 
         // A custom offscreen pass that renders scene content
         RenderPass {
