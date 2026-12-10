@@ -200,6 +200,9 @@ public:
     QSSGRenderLayer *layer = nullptr;
     QRhiRenderPassDescriptor *rpDesc = nullptr;
     QSSGRhiGraphicsPipelineState ps;
+    // The key of its draw call data; the pass itself when null. A pass
+    // that is not kept between frames needs a key that is.
+    QSSGPassKey passKey = nullptr;
     bool skipTonemapping = false;
     bool skipPrep = false;
 };
@@ -236,6 +239,9 @@ public:
     QSSGRenderLayer *layer = nullptr;
     QRhiRenderPassDescriptor *rpDesc = nullptr;
     QSSGRhiGraphicsPipelineState ps;
+    // The key of its draw call data; the pass itself when null. A pass
+    // that is not kept between frames needs a key that is.
+    QSSGPassKey passKey = nullptr;
     bool skipTonemapping = false;
 };
 

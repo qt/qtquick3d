@@ -1196,7 +1196,7 @@ void SkyboxPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &data)
         // main render pass should alter the colors then.
         skipTonemapping = layer->firstEffect != nullptr;
 
-        RenderHelpers::rhiPrepareSkyBox(*renderer.contextInterface(), this, *layer, data.renderedCameras, renderer);
+        RenderHelpers::rhiPrepareSkyBox(*renderer.contextInterface(), passKey ? passKey : this, *layer, data.renderedCameras, renderer);
         skipPrep = true;
     }
 }
@@ -1435,7 +1435,7 @@ void SkyboxCubeMapPass::renderPrep(QSSGRenderer &renderer, QSSGLayerRenderData &
     const auto &shaderCache = renderer.contextInterface()->shaderCache();
     skyBoxCubeShader = shaderCache->getBuiltInRhiShaders().getRhiSkyBoxCubeShader(tonemapMode, !data.layer.skyBoxIsSrgb, data.layer.viewCount);
 
-    RenderHelpers::rhiPrepareSkyBox(*renderer.contextInterface(), this, *layer, data.renderedCameras, renderer, uint(tonemapMode));
+    RenderHelpers::rhiPrepareSkyBox(*renderer.contextInterface(), passKey ? passKey : this, *layer, data.renderedCameras, renderer, uint(tonemapMode));
 }
 
 void SkyboxCubeMapPass::renderPass(QSSGRenderer &renderer)
@@ -2776,6 +2776,10 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     if (!currentPassData.skyboxCubeMapPass)
                         currentPassData.skyboxCubeMapPass = SkyboxCubeMapPass();
 
+                    // currentPassData is a local, so its address is the same for
+                    // every view: key this view's skybox data on the owning
+                    // UserPassBase, which is per layer and released with it.
+                    currentPassData.skyboxCubeMapPass->passKey = key;
                     currentPassData.skyboxCubeMapPass->skipTonemapping = true;
                     currentPassData.skyboxCubeMapPass->renderPrep(renderer, data);
                     currentPassData.skyboxCubeMapPass->ps.samples = ps.samples;
@@ -2787,6 +2791,7 @@ void UserRenderPass::preparePassImpl(QSSGRenderer &renderer,
                     if (!currentPassData.skyboxPass)
                         currentPassData.skyboxPass = SkyboxPass();
 
+                    currentPassData.skyboxPass->passKey = key;
                     currentPassData.skyboxPass->renderPrep(renderer, data);
                     // After renderPrep(), which sets it for the main pass's sky.
                     currentPassData.skyboxPass->skipTonemapping = true;
