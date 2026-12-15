@@ -1025,6 +1025,11 @@ void QSSGRhiShaderPipeline::ensureUniformBuffer(QRhiBuffer **ubuf)
         *ubuf = m_context.rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, m_ub0Size);
         (*ubuf)->create();
     }
+    // The buffer might have been used by other pipeline. Check the size too.
+    if ((*ubuf)->size() < quint32(m_ub0Size)) {
+        (*ubuf)->setSize(m_ub0Size);
+        (*ubuf)->create();
+    }
 }
 
 int QSSGRhiShaderPipeline::bindingForTexture(const char *name, int hint)
