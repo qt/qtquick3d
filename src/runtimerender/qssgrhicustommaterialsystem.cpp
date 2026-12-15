@@ -93,9 +93,17 @@ QSSGRhiShaderPipelinePtr QSSGCustomMaterialSystem::shadersForCustomMaterial(QSSG
         for (const auto &def : shaderAugmentation.defines)
             shaderString.append(def.name).append(';').append(def.value).append(';');
 
-        // Try the persistent (disk-based) cache.
         const QByteArray qsbcKey = QQsbCollection::EntryDesc::generateSha(shaderString, QQsbCollection::toFeatureSet(featureSet));
-        shaderPipeline = context->shaderCache()->tryNewPipelineFromPersistentCache(qsbcKey, shaderString, featureSet);
+        const QQsbCollection::EntryMap &pregenEntries = context->shaderLibraryManager()->m_preGeneratedShaderEntries;
+        if (!pregenEntries.isEmpty()) {
+            const auto foundIt = pregenEntries.constFind(QQsbCollection::Entry(qsbcKey));
+            if (foundIt != pregenEntries.cend())
+                shaderPipeline = context->shaderCache()->newPipelineFromPregenerated(shaderString, featureSet, *foundIt, material);
+        }
+
+        // Try the persistent (disk-based) cache.
+        if (!shaderPipeline)
+            shaderPipeline = context->shaderCache()->tryNewPipelineFromPersistentCache(qsbcKey, shaderString, featureSet);
 
         if (!shaderPipeline) {
             // Have to generate the shaders and send it all through the shader conditioning pipeline.
