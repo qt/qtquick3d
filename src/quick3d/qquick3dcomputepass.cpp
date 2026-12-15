@@ -38,6 +38,10 @@ QT_BEGIN_NAMESPACE
     executes in every rendered frame; see \l executionMode and
     \l requestExecution() for executing it only when needed.
 
+    A ComputePass executes in the View3D that declares it, also when other
+    View3D objects show its scene through \l{View3D::importScene}{importScene}.
+    See \l{Passes in Scenes Shared by Several View3Ds}.
+
     \note If the results of a ComputePass in the default stage change what the
     preparation passes render, for example a buffer that a \l CustomMaterial
     uses to displace vertices, those passes use the results of the previous
@@ -690,10 +694,10 @@ void QQuick3DComputePass::setExecutionStage(ExecutionStage executionStage)
     View3D render that frame, so the request does not wait for something
     else to change in the scene. Several calls before that frame result in
     a single execution. A request made while the pass cannot execute, for
-    example while the View3D is not rendering, is kept until it can. When
-    several View3D objects in the same window show the scene the pass
-    belongs to, the pass executes in only one of them per request, since
-    they share its buffers and images.
+    example while the View3D is not rendering, is kept until it can. The
+    pass executes in the View3D that declares it, also when other View3D
+    objects show its scene; see
+    \l{Passes in Scenes Shared by Several View3Ds}.
 
     This works with any \l executionMode.
 */

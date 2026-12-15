@@ -78,6 +78,11 @@ QT_BEGIN_NAMESPACE
     when restarting a simulation. Resets that have to be done every frame are
     better done in a ComputePass.
 
+    All the View3D objects in a window that use a ShaderStorageBuffer, through
+    \l{View3D::importScene}{importScene} or by referencing it from their own
+    scene, share a single GPU buffer. See
+    \l{Passes in Scenes Shared by Several View3Ds}.
+
     \sa ShaderStorageBufferData, ComputePass, ShaderImage
 */
 

@@ -88,6 +88,11 @@ QT_BEGIN_NAMESPACE
     a hidden helper buffer that is never bound. Atomics on a
     \l ShaderStorageBuffer are not affected and work on all backends.
 
+    All the View3D objects in a window that use a ShaderImage, through
+    \l{View3D::importScene}{importScene} or by referencing it from their own
+    scene, share a single GPU texture. See
+    \l{Passes in Scenes Shared by Several View3Ds}.
+
     \sa ComputePass, ShaderStorageBuffer
 */
 

@@ -167,6 +167,89 @@ into the parent pass's render target instead, reference the pass from a
 \l SubRenderPass command; such a pass is invoked by its parent and never
 renders on its own.
 
+\section2 Passes in Scenes Shared by Several View3Ds
+
+With \l{View3D::importScene}{importScene}, a \l View3D shows the scene of
+another View3D, or a \l Node that is not in any View3D. The \l RenderPass and
+\l ComputePass objects in such a scene do not execute in every View3D that
+shows it:
+
+\list
+\li A pass belongs to the View3D that declares it, and executes only when that
+    View3D renders, with its camera, lights, and scene textures. The View3Ds
+    that import the scene show the results the pass produced for that View3D.
+    While that View3D is hidden, the pass does not execute.
+\li A pass in a Node that is not in any View3D belongs to one of the View3Ds
+    that import the Node. Which one is not defined. Declare passes in a View3D
+    instead, and import its \l{View3D::scene}{scene} where it is needed.
+\li A \l RenderOutputProvider makes the pass execute in the provider's View3D
+    as well, with that View3D's camera, and provides the output from there.
+    The pass then executes in both View3Ds in a frame.
+\li A pass executing does not make the other View3Ds render. A View3D that
+    shows results that a pass writes in another View3D, for example in a
+    \l ShaderImage, shows new results only when it renders for some other
+    reason.
+\endlist
+
+\l ShaderImage and \l ShaderStorageBuffer objects have a single GPU resource
+for each window, which all the View3Ds in the window share, whichever scene
+the objects are declared in. A pass that executes in several View3Ds writes the
+same resource in each of them, in an order that is not defined. Scenes, and
+with them these objects, cannot be shared between windows.
+
+To execute a pass in each View3D, with the camera, lights, and scene textures
+of each, declare the pass in each View3D, together with the objects it
+writes, such as a \l ShaderImage, a \l ShaderStorageBuffer, or a
+\l RenderPassTexture, and the objects that read them, such as a
+\l RenderOutputProvider.
+Put the content that the View3Ds share in a \l Node that is not in any
+View3D, and import that Node in each of them. Each View3D then has resources
+of its own, which only its own pass writes. A component keeps the objects
+that each View3D declares in one place:
+
+\qml
+// PerViewPass.qml
+Node {
+    ShaderStorageBuffer {
+        id: resultsBuffer
+        size: 1024
+    }
+
+    ComputePass {
+        computeShader: "compute.comp"
+        property ShaderStorageBuffer results: resultsBuffer
+        commands: [ Dispatch { } ]
+    }
+
+    Model {
+        source: "#Sphere"
+        materials: CustomMaterial {
+            fragmentShader: "show.frag"
+            property ShaderStorageBuffer results: resultsBuffer
+        }
+    }
+}
+\endqml
+
+\qml
+Node {
+    id: sharedContent
+    // The models and lights that all the View3Ds show
+}
+
+View3D {
+    importScene: sharedContent
+    PerspectiveCamera { position: Qt.vector3d(-100, 0, 600) }
+    PerViewPass { }
+}
+
+View3D {
+    importScene: sharedContent
+    PerspectiveCamera { position: Qt.vector3d(100, 0, 600) }
+    PerViewPass { }
+}
+\endqml
+
 \section2 RenderPassTexture
 
 The \l RenderPassTexture type defines textures that serve as render targets. These can be
