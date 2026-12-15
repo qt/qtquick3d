@@ -1,0 +1,15 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+
+// Records which camera the pass executed with: bit 1 for a camera at
+// x < 0, bit 2 for one at x > 0. See importscene_viewscene.qml.
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+STORAGE_BUFFER(marks, coherent) {
+    uint mark[];
+}
+
+void main()
+{
+    atomicOr(mark[0], CAMERA_POSITION.x < 0.0 ? 1u : 2u);
+}

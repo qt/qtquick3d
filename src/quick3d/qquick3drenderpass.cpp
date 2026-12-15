@@ -43,7 +43,11 @@ Q_LOGGING_CATEGORY(lcQuick3DRenderPass, "qt.quick3d.renderpass")
     \endlist
 
     A RenderPass becomes active for a scene when it is placed as a child
-    of a \l View3D or a \l Node, or of another RenderPass.
+    of a \l View3D or a \l Node, or of another RenderPass. It renders in the
+    View3D that declares it, also when other View3D objects show its scene
+    through \l{View3D::importScene}{importScene}, and in the View3D of each
+    \l RenderOutputProvider that uses it. See
+    \l{Passes in Scenes Shared by Several View3Ds}.
 
     \section1 Render order
 

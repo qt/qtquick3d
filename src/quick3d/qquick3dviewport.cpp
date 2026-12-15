@@ -446,6 +446,10 @@ QQuick3DNode *QQuick3DViewport::scene() const
     \note This property can only be set once, and subsequent changes will have
     no effect.
 
+    \note A \l RenderPass or \l ComputePass in the imported scene executes in
+    the View3D that declares it, not in the View3Ds that import the scene. See
+    \l{Passes in Scenes Shared by Several View3Ds}.
+
     You can also define a hierarchy of \l{Node}{Node-based} items as children of
     the View3D directly, then this will become the implicit scene of the
     View3D.

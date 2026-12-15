@@ -8,6 +8,7 @@
 #include "computeresultextension.h"
 #include <rhi/qrhi.h>
 #include <QtQuick3D/private/qquick3dshaderimage_p.h>
+#include <QtQuick3D/private/qquick3dviewport_p.h>
 
 // NoLighting materials and Effect output are stored in a linear render
 // target and displayed after sRGB encoding/tonemap-pipeline handling; pure
@@ -116,8 +117,13 @@ private slots:
     void testStageOrder();
     void testNestedStage();
     void testNestedStageThroughRenderPass();
+    void testImportSceneViewScene();
+    void testImportScenePerView_data();
+    void testImportScenePerView();
+    void testImportSceneStandalone();
 
 private:
+    QImage grabWithAllViews(QQuickView *view);
     bool countsMatch(QQuickView *view, QObject *verifyPass, const QList<int> &expected);
 };
 
@@ -758,6 +764,129 @@ void tst_ComputePasses::testNestedStageThroughRenderPass()
         QVERIFY(!result.isNull());
     }
     QVERIFY(comparePixelNormPos(result, 0.5, 0.5, Qt::green, FUZZ));
+}
+
+// A View3D only renders when its own scene changes, and a pass executing in
+// another View3D does not change it. Rendering every View3D makes each frame
+// show the results of the frame before it.
+QImage tst_ComputePasses::grabWithAllViews(QQuickView *view)
+{
+    const auto items = view->rootObject()->findChildren<QQuickItem *>();
+    for (QQuickItem *item : items) {
+        if (item->inherits("QQuick3DViewport"))
+            item->update();
+    }
+    return grab(view);
+}
+
+void tst_ComputePasses::testImportSceneViewScene()
+{
+    // In importscene_viewscene.qml, viewA declares a ComputePass and a
+    // RenderPass, and viewB imports viewA's scene. Each pass records the
+    // camera it executed with: red for viewA's, green for viewB's, yellow
+    // for both, black for none.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("importscene_viewscene.qml"), QSize(400, 200)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QObject *root = view->rootObject();
+    QObject *marksBuffer = root->findChild<QObject *>(QLatin1String("marksBuffer"));
+    QVERIFY(marksBuffer);
+
+    const auto lastOfFrames = [this, &view]() {
+        QImage result;
+        for (int frame = 0; frame < 3; ++frame)
+            result = grabWithAllViews(view.data());
+        return result;
+    };
+    // The quads showing the ComputePass's and the RenderPass's records, in
+    // viewA (left half) and viewB (right half).
+    const auto checkMarks = [this](const QImage &image, bool checkViewA, const QColor &computeColor,
+                                   const QColor &renderColor) {
+        const qreal computeX = 74.0 / 400.0;
+        const qreal renderX = 126.0 / 400.0;
+        bool ok = true;
+        if (checkViewA) {
+            ok &= comparePixelNormPos(image, computeX, 0.5, computeColor, FUZZ);
+            ok &= comparePixelNormPos(image, renderX, 0.5, renderColor, FUZZ);
+        }
+        ok &= comparePixelNormPos(image, 0.5 + computeX, 0.5, computeColor, FUZZ);
+        ok &= comparePixelNormPos(image, 0.5 + renderX, 0.5, renderColor, FUZZ);
+        return ok;
+    };
+
+    // The passes execute only in the View3D that declares them, and viewB
+    // shows their results.
+    QImage result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(checkMarks(result, true, Qt::red, Qt::red));
+
+    // A RenderOutputProvider in viewB makes the RenderPass execute in viewB
+    // as well, with viewB's camera.
+    QVERIFY(root->setProperty("consumerInB", true));
+    QVERIFY(QMetaObject::invokeMethod(marksBuffer, "requestClear"));
+    result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(checkMarks(result, true, Qt::red, Qt::yellow));
+
+    // While viewA does not render, its ComputePass does not execute. The
+    // RenderPass still executes in viewB, for the RenderOutputProvider.
+    QVERIFY(root->setProperty("showA", false));
+    QVERIFY(QMetaObject::invokeMethod(marksBuffer, "requestClear"));
+    result = lastOfFrames();
+    QVERIFY(!result.isNull());
+    QVERIFY(checkMarks(result, false, Qt::black, Qt::green));
+}
+
+void tst_ComputePasses::testImportScenePerView_data()
+{
+    QTest::addColumn<QQuick3DViewport::RenderMode>("renderMode");
+    // Offscreen renders each View3D in turn. Underlay prepares, and so
+    // executes the passes of, every View3D before any of them renders.
+    QTest::newRow("Offscreen") << QQuick3DViewport::Offscreen;
+    QTest::newRow("Underlay") << QQuick3DViewport::Underlay;
+}
+
+void tst_ComputePasses::testImportScenePerView()
+{
+    // In importscene_perview.qml, each View3D declares a ComputePass of its
+    // own, with its own buffer and quad, and imports the shared content.
+    // Each pass executes only with the camera of its View3D: red for viewA's,
+    // green for viewB's.
+    QFETCH(QQuick3DViewport::RenderMode, renderMode);
+    QScopedPointer<QQuickView> view(createView(QLatin1String("importscene_perview.qml"), QSize(400, 200)));
+    QVERIFY(view);
+    QVERIFY(view->rootObject()->setProperty("renderMode", int(renderMode)));
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result;
+    for (int frame = 0; frame < 3; ++frame)
+        result = grabWithAllViews(view.data());
+    QVERIFY(!result.isNull());
+    QVERIFY(comparePixelNormPos(result, 0.25, 0.5, Qt::red, FUZZ));
+    QVERIFY(comparePixelNormPos(result, 0.75, 0.5, Qt::green, FUZZ));
+}
+
+void tst_ComputePasses::testImportSceneStandalone()
+{
+    // In importscene_standalone.qml, two View3Ds import a Node holding a
+    // ComputePass. Which of them the pass executes in is not defined, but it
+    // executes in exactly one, so both show the same single record: red for
+    // viewA's camera or green for viewB's, not yellow for both.
+    QScopedPointer<QQuickView> view(createView(QLatin1String("importscene_standalone.qml"), QSize(400, 200)));
+    QVERIFY(view);
+    QVERIFY(QTest::qWaitForWindowExposed(view.data()));
+
+    QImage result;
+    for (int frame = 0; frame < 3; ++frame)
+        result = grabWithAllViews(view.data());
+    QVERIFY(!result.isNull());
+
+    const bool red = comparePixelNormPos(result, 0.25, 0.5, Qt::red, FUZZ)
+            && comparePixelNormPos(result, 0.75, 0.5, Qt::red, FUZZ);
+    const bool green = comparePixelNormPos(result, 0.25, 0.5, Qt::green, FUZZ)
+            && comparePixelNormPos(result, 0.75, 0.5, Qt::green, FUZZ);
+    QVERIFY2(red || green, "The pass should execute in exactly one of the View3Ds");
 }
 
 QTEST_MAIN(tst_ComputePasses)
