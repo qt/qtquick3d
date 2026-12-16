@@ -726,6 +726,18 @@ QVector3D QQuick3DParticleModelBlendParticle::particleCenter(int particleIndex) 
     return m_centerData[particleIndex];
 }
 
+void QQuick3DParticleModelBlendParticle::discardUnbornParticles(float timeS, int &minDiscardedId, int &maxKeptId)
+{
+    // Each particle is emitted only once, so nothing gets emitted twice and nothing is discarded.
+    // The ids still must not be reused for other particles.
+    Q_UNUSED(timeS);
+    Q_UNUSED(minDiscardedId);
+    for (const auto &d : std::as_const(m_particleData)) {
+        if (d.startTime >= 0.0f)
+            maxKeptId = std::max(maxKeptId, d.index);
+    }
+}
+
 bool QQuick3DParticleModelBlendParticle::lastParticle() const
 {
     return m_currentIndex >= m_maxAmount - 1;

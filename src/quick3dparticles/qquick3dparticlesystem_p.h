@@ -128,6 +128,7 @@ private:
     void updateLoggingData();
     void resetLoggingVariables();
     void doSeedRandomization();
+    void rewind(int time);
     void refresh();
     void markDirty();
     void processModelParticle(QQuick3DParticleModelParticle *modelParticle, const QVector<TrailEmits> &trailEmits, float timeS);

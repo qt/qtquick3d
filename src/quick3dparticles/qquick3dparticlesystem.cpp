@@ -162,6 +162,9 @@ int QQuick3DParticleSystem::startTime() const
     \note When modifying the time property, \l {ParticleSystem3D::running}{running}
     should usually be set to \c false.
 
+    When the time moves backwards, the particles which would be emitted after the new
+    time are removed and emitted again when the time moves forward.
+
     Here is an example how to manually animate the system for 3 seconds, in a loop, at half speed:
 
     \qml
@@ -270,6 +273,31 @@ void QQuick3DParticleSystem::reset()
     for (auto particle : std::as_const(m_particles))
         particle->reset();
     m_particleIdIndex = 0;
+    // Start from zero, so the first update isn't seen as rewinding
+    m_currentTime = 0;
+}
+
+// Called when the time moves backwards. The particles starting after the new time are
+// removed and emitted again when the time moves forward, so they don't get duplicated.
+void QQuick3DParticleSystem::rewind(int time)
+{
+    // Times are whole milliseconds, the margin keeps the particles started exactly at
+    // the new time despite float rounding.
+    const float timeS = (time + 0.5f) / 1000.0f;
+    int minDiscardedId = INT_MAX;
+    int maxKeptId = -1;
+    for (auto particle : std::as_const(m_particles))
+        particle->discardUnbornParticles(timeS, minDiscardedId, maxKeptId);
+
+    // Reuse the ids of the removed particles, so the re-emitted ones get the same random values
+    const int nextId = std::max(minDiscardedId, maxKeptId + 1);
+    if (nextId < m_particleIdIndex)
+        m_particleIdIndex = nextId;
+
+    for (auto emitter : std::as_const(m_emitters))
+        emitter->rewind(time);
+    for (auto emitter : std::as_const(m_trailEmitters))
+        emitter->rewind(time);
 }
 
 /*!
@@ -488,6 +516,9 @@ void QQuick3DParticleSystem::updateCurrentTime(int currentTime)
     Q_QUICK3D_PROFILE_START(QQuick3DProfiler::Quick3DParticleUpdate);
 
     Q_TRACE(QSSG_particleUpdate_entry);
+
+    if (currentTime < m_currentTime)
+        rewind(currentTime);
 
     m_currentTime = currentTime;
     const float timeS = float(m_currentTime / 1000.0f);

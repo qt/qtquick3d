@@ -150,6 +150,7 @@ protected:
     int getEmitAmountFromDynamicBursts(int triggerType = 0);
 
     void reset();
+    void rewind(int time);
 
     // EmitBursts - list handling
     void appendEmitBurst(QQuick3DParticleEmitBurst *);

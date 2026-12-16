@@ -129,6 +129,7 @@ protected:
     QQuick3DParticle(QQuick3DObjectPrivate &dd, QQuick3DNode *parent = nullptr);
 
     virtual void reset();
+    virtual void discardUnbornParticles(float timeS, int &minDiscardedId, int &maxKeptId);
     virtual void doSetMaxAmount(int amount);
     // Pushes the owning system's content layers onto the hidden internal
     // render node(s) this particle produces. The layers property is not

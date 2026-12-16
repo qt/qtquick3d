@@ -454,6 +454,42 @@ int QQuick3DParticle::nextCurrentIndex(const QQuick3DParticleEmitter *)
     return m_currentIndex;
 }
 
+// Called when the system time moves backwards. Removes the particles which start after timeS,
+// as the emitters emit them again when the time moves forward. Reports the smallest removed
+// and the largest kept particle id.
+void QQuick3DParticle::discardUnbornParticles(float timeS, int &minDiscardedId, int &maxKeptId)
+{
+    const int amount = std::min(m_maxAmount, int(m_particleData.size()));
+    // Burst particles are generated once for the whole timeline, so they are kept
+    const int first = std::min(m_lastBurstIndex, amount);
+    for (int i = 0; i < first; i++) {
+        if (m_particleData[i].startTime >= 0.0f)
+            maxKeptId = std::max(maxKeptId, m_particleData[i].index);
+    }
+
+    // Move the ring index back over the newest particles so that the emitters reuse their slots
+    // instead of overwriting the oldest particles, which may still be alive.
+    const int ringSize = amount - first;
+    int index = m_currentIndex;
+    int steps = 0;
+    while (steps < ringSize && index >= first && index < amount && m_particleData[index].startTime > timeS) {
+        index = index > first ? index - 1 : amount - 1;
+        steps++;
+    }
+    if (steps > 0)
+        m_currentIndex = steps == ringSize ? first - 1 : index;
+
+    for (int i = first; i < amount; i++) {
+        auto &d = m_particleData[i];
+        if (d.startTime > timeS) {
+            minDiscardedId = std::min(minDiscardedId, d.index);
+            d = {};
+        } else if (d.startTime >= 0.0f) {
+            maxKeptId = std::max(maxKeptId, d.index);
+        }
+    }
+}
+
 void QQuick3DParticle::componentComplete()
 {
     QQuick3DObject::componentComplete();
