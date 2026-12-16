@@ -89,6 +89,7 @@ Q_SIGNALS:
 protected:
     void itemChange(ItemChange, const ItemChangeData &) override;
     void reset() override;
+    void discardUnbornParticles(float timeS, int &minDiscardedId, int &maxKeptId) override;
     bool lastParticle() const;
     void doSetMaxAmount(int amount) override;
     void componentComplete() override;

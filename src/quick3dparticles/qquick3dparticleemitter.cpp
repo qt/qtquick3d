@@ -613,6 +613,16 @@ void QQuick3DParticleEmitter::reset()
     m_burstEmitData.clear();
 }
 
+// Called when the system time moves backwards
+void QQuick3DParticleEmitter::rewind(int time)
+{
+    m_prevEmitTime = time;
+    m_unemittedF = 0.0f;
+    // Dynamic bursts use the time property, which doesn't include the startTime
+    const int burstTime = m_system ? m_system->time() : time;
+    m_burstEmitData.removeIf([burstTime](const BurstEmitData &d) { return d.startTime > burstTime; });
+}
+
 /*!
     \qmlmethod vector3d ParticleEmitter3D::burst(int count)
 
@@ -1033,15 +1043,10 @@ void QQuick3DParticleEmitter::emitParticles()
 
     const int systemTime = m_system->currentTime();
 
-    if (systemTime < m_prevEmitTime) {
-        // If we are goint backwards, reset previous emit time to current time.
-        m_prevEmitTime = systemTime;
-    } else {
-        // Keep previous emitting time within max the life span.
-        // This way emitting is reasonable also with big time jumps.
-        const int maxLifeSpan = m_lifeSpan + m_lifeSpanVariation;
-        m_prevEmitTime = std::max(m_prevEmitTime, systemTime - maxLifeSpan);
-    }
+    // Keep previous emitting time within max the life span.
+    // This way emitting is reasonable also with big time jumps.
+    const int maxLifeSpan = m_lifeSpan + m_lifeSpanVariation;
+    m_prevEmitTime = std::max(m_prevEmitTime, systemTime - maxLifeSpan);
 
     // If bursts have changed, generate them first in the beginning
     if (!m_burstGenerated)
