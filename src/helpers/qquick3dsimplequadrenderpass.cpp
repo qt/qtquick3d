@@ -132,6 +132,7 @@ public:
             const auto &shaderCache = data.contextInterface()->shaderCache();
 
             QSSGRhiGraphicsPipelineState ps = data.getPipelineState();
+            ps.samples = rhiCtx->mainPassSampleCount();
             QRhiCommandBuffer *cb = rhiCtx->commandBuffer();
             cb->debugMarkBegin(QByteArrayLiteral("QtQuick3D Blit Pass"));
 
