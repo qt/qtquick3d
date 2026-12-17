@@ -1117,14 +1117,18 @@ const QMetaObject *Object::metaObject() const
 }
 
 // A property declared in a QML component (the parameter of an imported
-// material, say) lives in the composite type's metaobject, which has no
-// registered QML type behind it. Such properties are not marked designable
-// (the property cache records only writable and resettable), yet they are
-// the component's interface, so they count like a C++ type's own.
+// material, say) lives in the composite type's metaobject. Such properties
+// are not marked designable (the property cache records only writable and
+// resettable), yet they are the component's interface, so they count like a
+// C++ type's own. The metaobject maps back to the composite type, or, for a
+// component that was never registered as a type, to no type at all.
 static bool isDeclaredByComposite(const QMetaProperty &property)
 {
     const QMetaObject *mo = property.enclosingMetaObject();
-    return mo && mo->superClass() && !QQmlMetaType::qmlType(mo).isValid();
+    if (!mo || !mo->superClass())
+        return false;
+    const QQmlType type = QQmlMetaType::qmlType(mo);
+    return !type.isValid() || type.isComposite();
 }
 
 static bool holdsComponent(const QMetaProperty &property)
