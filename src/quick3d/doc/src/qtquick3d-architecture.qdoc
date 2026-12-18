@@ -395,11 +395,11 @@ removed from the renderable list.
 In addition to the camera projection, the camera direction is also calculated
 as this is necessary for lighting calculations in the shading code.
 
-If there are light nodes in the scene, these are then gathered into a list the
-length of the maximum available lights available. If more light nodes exist in
-the scene than the amount of lights the renderer supports, any additional
-light nodes over that limit are ignored and don't contribute to the lighting of
-the scene.  It is possible to specify the scope of light nodes, but note that
+If there are light nodes in the scene, these are then gathered into a list
+that holds at most the maximum number of lights that the renderer supports.
+If the scene contains more light nodes than that, the additional light nodes
+are ignored and don't contribute to the lighting of
+the scene. It is possible to specify the scope of light nodes, but note that
 even when setting a scope the lighting state of each light is still sent to
 every material which has lighting, but for lights not in scope the brightness
 will be set to 0, so in practice those lights will not contribute to the
