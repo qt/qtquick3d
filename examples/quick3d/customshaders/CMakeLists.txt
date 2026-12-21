@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(customshaders LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D)
+
+qt_standard_project_setup()
 
 qt_add_executable(customshaders
     main.cpp
@@ -17,11 +17,11 @@ set_target_properties(customshaders PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(customshaders PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
+target_link_libraries(customshaders PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
 )
 
 qt_add_qml_module(customshaders

@@ -4,11 +4,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(xr_input LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 COMPONENTS Core Gui Quick Quick3D Quick3DXr)
 
-qt6_policy(SET QTP0002 NEW)
+qt_standard_project_setup()
+
+qt_policy(SET QTP0002 NEW)
 
 qt_add_executable(xr_input
     MANUAL_FINALIZATION
@@ -21,12 +21,12 @@ set_target_properties(xr_input PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(xr_input PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::Quick3DXr
+target_link_libraries(xr_input PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::Quick3DXr
 )
 
 qt_add_qml_module(xr_input

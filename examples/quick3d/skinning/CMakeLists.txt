@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(skinning LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Quick3D)
+
+qt_standard_project_setup()
 
 qt_add_executable(skinning
     main.cpp
@@ -17,11 +17,11 @@ set_target_properties(skinning PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(skinning PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
+target_link_libraries(skinning PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
 )
 
 qt_add_qml_module(skinning

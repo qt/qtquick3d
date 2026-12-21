@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(runtimeloader LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D Quick3DAssetImport Widgets)
+
+qt_standard_project_setup()
 
 qt_add_executable(runtimeloader
     main.cpp
@@ -17,21 +17,21 @@ set_target_properties(runtimeloader PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(runtimeloader PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::Quick3DAssetImport
+target_link_libraries(runtimeloader PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::Quick3DAssetImport
 )
 
-if(TARGET Qt::Widgets)
+if(TARGET Qt6::Widgets)
     target_compile_definitions(runtimeloader PUBLIC
         HAS_MODULE_QT_WIDGETS
     )
 
-    target_link_libraries(runtimeloader PUBLIC
-        Qt::Widgets
+    target_link_libraries(runtimeloader PRIVATE
+        Qt6::Widgets
     )
 endif()
 

@@ -6,11 +6,11 @@ project(xr_anchors LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 COMPONENTS Core Gui Quick Quick3D Quick3DXr)
 
-qt6_policy(SET QTP0002 NEW)
+qt_standard_project_setup()
+
+qt_policy(SET QTP0002 NEW)
 
 qt_add_executable(xr_anchors
     MANUAL_FINALIZATION
@@ -23,12 +23,12 @@ set_target_properties(xr_anchors PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(xr_anchors PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::Quick3DXr
+target_link_libraries(xr_anchors PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::Quick3DXr
 )
 
 qt_add_qml_module(xr_anchors
