@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(particles3d LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D)
+
+qt_standard_project_setup()
 
 qt_add_executable(particles3d
     main.cpp
@@ -17,11 +17,11 @@ set_target_properties(particles3d PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(particles3d PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
+target_link_libraries(particles3d PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
 )
 
 set_source_files_properties(AppSettings.qml PROPERTIES

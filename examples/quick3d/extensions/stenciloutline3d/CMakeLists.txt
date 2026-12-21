@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(stenciloutline3d LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core GuiPrivate Quick Quick3DPrivate)
+
+qt_standard_project_setup()
 
 qt_add_executable(stenciloutline3d
     main.cpp
@@ -19,12 +19,12 @@ set_target_properties(stenciloutline3d PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(stenciloutline3d PUBLIC
-        Qt::Gui
-        Qt::Quick
-        Qt::Quick3D
-        Qt::GuiPrivate
-        Qt::Quick3DPrivate
+target_link_libraries(stenciloutline3d PRIVATE
+        Qt6::Gui
+        Qt6::Quick
+        Qt6::Quick3D
+        Qt6::GuiPrivate
+        Qt6::Quick3DPrivate
 )
 
 set(qml_resource_files

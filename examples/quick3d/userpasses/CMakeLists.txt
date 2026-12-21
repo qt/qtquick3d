@@ -18,11 +18,11 @@ set_target_properties(userpasses PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(userpasses PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
+target_link_libraries(userpasses PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
 )
 
 qt_add_qml_module(userpasses

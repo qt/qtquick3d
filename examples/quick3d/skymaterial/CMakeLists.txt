@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(skymaterial LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D Concurrent)
+
+qt_standard_project_setup()
 
 qt_add_executable(skymaterial
     main.cpp
@@ -19,12 +19,12 @@ set_target_properties(skymaterial PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(skymaterial PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::Concurrent
+target_link_libraries(skymaterial PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::Concurrent
 )
 
 qt_add_qml_module(skymaterial

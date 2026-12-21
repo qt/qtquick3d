@@ -4,8 +4,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(proceduraltexture LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui GuiPrivate Qml Quick Quick3D Quick3DPrivate)
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -18,13 +16,13 @@ set_target_properties(proceduraltexture PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(proceduraltexture PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::GuiPrivate
-    Qt::Quick3DPrivate
+target_link_libraries(proceduraltexture PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::GuiPrivate
+    Qt6::Quick3DPrivate
 )
 
 qt_add_qml_module(proceduraltexture

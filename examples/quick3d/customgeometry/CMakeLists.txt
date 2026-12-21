@@ -4,8 +4,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(customgeometry LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D)
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -18,11 +16,11 @@ set_target_properties(customgeometry PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(customgeometry PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
+target_link_libraries(customgeometry PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
 )
 
 qt_add_qml_module(customgeometry

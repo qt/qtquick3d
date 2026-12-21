@@ -2,12 +2,10 @@ cmake_minimum_required(VERSION 3.16)
 
 project(xr_advanced_touch VERSION 0.1 LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 COMPONENTS Core Gui Quick Quick3D Quick3DXr)
 
 qt_standard_project_setup(REQUIRES 6.8)
-qt6_policy(SET QTP0002 NEW)
+qt_policy(SET QTP0002 NEW)
 
 qt_add_executable(${CMAKE_PROJECT_NAME}
     MANUAL_FINALIZATION
@@ -35,11 +33,11 @@ if (APPLE AND CMAKE_SYSTEM_NAME STREQUAL "visionOS")
 endif()
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-        Qt::Core
-        Qt::Gui
-        Qt::Quick
-        Qt::Quick3D
-        Qt::Quick3DXr
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Quick
+        Qt6::Quick3D
+        Qt6::Quick3DXr
 )
 
 if(ANDROID)

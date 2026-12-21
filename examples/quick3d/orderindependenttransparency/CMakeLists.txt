@@ -4,9 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(oit3d LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D Quick3DParticles)
+
+qt_standard_project_setup()
 
 qt_add_executable(oit3d
     main.cpp
@@ -17,12 +17,12 @@ set_target_properties(oit3d PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(oit3d PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Quick3D
-    Qt::Quick3DParticles
+target_link_libraries(oit3d PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Quick3D
+    Qt6::Quick3DParticles
 )
 
 set_source_files_properties(AppSettings.qml PROPERTIES
