@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(xr_interaction LANGUAGES CXX)
 
-find_package(Qt6 COMPONENTS Core Gui Quick Quick3D Quick3DXr)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Quick3D Quick3DXr)
 
 qt_standard_project_setup()
 
