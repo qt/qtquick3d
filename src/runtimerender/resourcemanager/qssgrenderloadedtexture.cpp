@@ -725,10 +725,10 @@ QSSGLoadedTexture *loadExr(const QSharedPointer<QIODevice> &source, const QSSGRe
                     const int idx = ii + inverseJJ * exrImage.width;
 
                     // out of region check.
-                    if (ii >= exrImage.width) {
+                    if (ii < 0 || ii >= exrImage.width) {
                         continue;
                     }
-                    if (jj >= exrImage.height) {
+                    if (jj < 0 || jj >= exrImage.height) {
                         continue;
                     }
                     const int srcIdx = i + j * exrHeader.tile_size_x;
